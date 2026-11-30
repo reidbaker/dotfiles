@@ -11,6 +11,6 @@ trigger: always_on
   - approve fork GitHub Actions runs: `approve-fork-runs <owner/repo> <head-sha>`.
   - re-add `autosubmit`: `add-autosubmit-label <owner/repo> <pr>`.
   - comment `/gcbrun` to start Cloud Build checks that wait on a collaborator: `comment-gcbrun <owner/repo> <pr>`.
-- For a read-only lookup that needs `reidbaker`'s access, such as private org membership, use `~/devconfig/bin/gh_read_as reidbaker api <endpoint>`. It allows only GET requests.
+- Any read-only lookup that needs `reidbaker`'s access, such as private org membership, is fine without asking. Use `~/devconfig/bin/gh_read_as reidbaker api <endpoint>`. It allows only GET requests, and it refuses `--jq` because gh's jq can read the token from the environment. Pipe its output to `jq` instead.
 - API and scope choices are your call. Ask the user first only when you judge their view would change the result, for example a public API that is hard to change later or a scope question they have opinions on.
 - When you ask, put the question in the chat, not behind a link. Number each decision, give each option in a line and your recommendation, and end with the exact reply that unblocks you, for example: Reply "go" to accept 1a, 2b.
