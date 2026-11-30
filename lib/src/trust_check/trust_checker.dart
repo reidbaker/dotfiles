@@ -110,7 +110,27 @@ class TrustChecker {
       if (config.isIgnored(login)) continue;
       verdicts.add(await _verdictFor(login, config, lookups));
     }
+    if (config.membershipAccount == null &&
+        verdicts.any((v) => v.via == _notAMember)) {
+      _warn(
+        'note: lookups ran as the active gh account, which cannot see '
+        'private org members. If a member shows as UNTRUSTED, set '
+        'membership_account in the config.',
+      );
+    }
     return TrustReport(repo: repo, number: number, verdicts: verdicts);
+  }
+
+  static const _notAMember = 'not a member';
+
+  /// Whether a team membership response has `"state": "active"`.
+  static bool _isActiveMembership(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      return decoded is Map && decoded['state'] == 'active';
+    } on FormatException {
+      return false;
+    }
   }
 
   /// The PR author plus every commit author and committer, de-duplicated
@@ -202,14 +222,12 @@ class TrustChecker {
       final res = await lookups.run([
         'orgs/${team.substring(0, slash)}/teams/${team.substring(slash + 1)}'
             '/memberships/$login',
-        '--jq',
-        '.state',
       ]);
-      if (res.exitCode == 0 && (res.stdout as String).trim() == 'active') {
+      if (res.exitCode == 0 && _isActiveMembership(res.stdout as String)) {
         return LoginVerdict(login: login, trusted: true, via: 'team:$team');
       }
     }
-    return LoginVerdict(login: login, trusted: false, via: 'not a member');
+    return LoginVerdict(login: login, trusted: false, via: _notAMember);
   }
 }
 
@@ -230,19 +248,26 @@ class _MembershipLookups {
   /// The account the next lookup runs as, or null for the active account.
   String? account;
 
-  /// Runs `gh api <apiArgs>`. When the account's token cannot be read, warns
-  /// once and runs this lookup and every later one as the active account.
+  /// Runs `gh api <apiArgs>`. When the wrapper fails for any reason other
+  /// than a gh answer (exit 0 or 1), warns once and runs this lookup and
+  /// every later one as the active account.
   Future<ProcessResult> run(List<String> apiArgs) async {
     final login = account;
     if (login != null) {
       final exe = readAsExecutable;
+      var reason = 'no gh_read_as path';
       if (exe != null) {
         final res = await runner(exe, [login, 'api', ...apiArgs]);
-        if (res.exitCode != kTokenUnavailableExitCode) return res;
+        if (res.exitCode == 0 || res.exitCode == 1) return res;
+        reason = res.exitCode == kTokenUnavailableExitCode
+            ? 'no gh token for "$login"'
+            : 'gh_read_as exited ${res.exitCode}: '
+                  '${'${res.stderr}'.trim().split('\n').first}';
       }
       warn(
-        'warning: cannot run lookups as membership_account "$login"; '
-        'using the active gh account, which may not see private members.',
+        'warning: cannot run lookups as membership_account "$login" '
+        '($reason); using the active gh account, which may not see private '
+        'members.',
       );
       account = null;
     }

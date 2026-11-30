@@ -21,6 +21,7 @@ class FakeGitHub {
     this.privateOrgMembers = const {},
     this.teamMembers = const {},
     this.loggedIn = const {},
+    this.readAsExit,
     this.failPr = false,
   });
 
@@ -34,6 +35,9 @@ class FakeGitHub {
 
   /// Accounts whose token `gh_read_as` can read.
   final Set<String> loggedIn;
+
+  /// When set, every `gh_read_as` call fails with this exit code.
+  final int? readAsExit;
   final bool failPr;
 
   /// The `gh` arguments of each call.
@@ -53,6 +57,9 @@ class FakeGitHub {
     final viaReadAs = exe == readAs;
     final as = viaReadAs ? args.first : null;
     final ghArgs = viaReadAs ? args.sublist(1) : args;
+    if (as != null && readAsExit != null) {
+      return ProcessResult(0, readAsExit!, '', 'gh_as: dart: not found\nmore');
+    }
     if (as != null && !loggedIn.contains(as)) {
       return ProcessResult(0, kTokenUnavailableExitCode, '', 'no token');
     }
@@ -85,7 +92,7 @@ class FakeGitHub {
         .firstMatch(path);
     if (team != null) {
       final members = teamMembers['${team[1]}/${team[2]}'] ?? {};
-      return answer(members.contains(team[3]), 'active\n');
+      return answer(members.contains(team[3]), '{"state":"active"}');
     }
     return null;
   }
@@ -254,8 +261,61 @@ ignored_logins: [bot]
       );
       expect(report.untrusted, ['bkonyi']);
       expect(gh.runAs, everyElement(isNull));
+      expect(warnings.single, contains('set membership_account'));
+    });
+
+    test('without the key, no note when everyone is trusted', () async {
+      final warnings = <String>[];
+      await check(
+        FakeGitHub(
+          prAuthor: 'm',
+          commits: [commit('m')],
+          orgMembers: {
+            'flutter': {'m'},
+          },
+        ),
+        null,
+        warnings,
+      );
       expect(warnings, isEmpty);
     });
+
+    test('with the key, no note about setting it', () async {
+      final warnings = <String>[];
+      await check(
+        FakeGitHub(
+          prAuthor: 'stranger',
+          commits: [commit('stranger')],
+          loggedIn: {'reidbaker'},
+        ),
+        membershipConfig,
+        warnings,
+      );
+      expect(warnings, isEmpty);
+    });
+
+    test(
+      'a wrapper that cannot run warns with its error and falls back',
+      () async {
+        final gh = FakeGitHub(
+          prAuthor: 'm',
+          commits: [commit('m')],
+          orgMembers: {
+            'flutter': {'m'},
+          },
+          loggedIn: {'reidbaker'},
+          readAsExit: 127,
+        );
+        final warnings = <String>[];
+        final report = await check(gh, membershipConfig, warnings);
+        expect(report.allTrusted, isTrue);
+        expect(gh.runAs, everyElement(isNull));
+        expect(
+          warnings.single,
+          contains('gh_read_as exited 127: gh_as: dart: not found)'),
+        );
+      },
+    );
 
     test('an account without a token falls back once with a warning, '
         'failing closed', () async {

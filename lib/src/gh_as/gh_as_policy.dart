@@ -1,24 +1,16 @@
 import 'dart:convert';
 
+import '../github_names.dart';
 import '../pr_triage/github_fetcher.dart' show CommandRunner;
 
-/// Exit code of `bin/gh_read_as` and `bin/gh_write_as` when a request is not
-/// on their allowlist.
+/// Exit code of `bin/gh_as` when a request is not on its allowlist.
 const kRejectedExitCode = 64;
 
-/// Exit code of `bin/gh_read_as` and `bin/gh_write_as` when the token of the
-/// requested account cannot be read. The bash wrappers repeat this value.
+/// Exit code of `bin/gh_as` when the token of the requested account cannot be
+/// read. `bin/gh_as` repeats this value.
 const kTokenUnavailableExitCode = 77;
 
-final _loginPattern = RegExp(
-  r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$',
-);
-final _repoPattern = RegExp(r'^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$');
 final _prPattern = RegExp(r'^[1-9][0-9]{0,9}$');
-final _shaPattern = RegExp(r'^[0-9a-f]{40}$');
-
-/// Whether [value] is a well-formed GitHub login.
-bool isGitHubLogin(String value) => _loginPattern.hasMatch(value);
 
 /// Why a wrapper refused or failed a request.
 class GhAsException implements Exception {
@@ -36,23 +28,27 @@ class GhAsException implements Exception {
 /// `gh api` flags that take no value and cannot change the request method.
 const _readSwitches = {'--paginate', '--slurp', '--silent', '-i', '--include'};
 
-/// `gh api` flags that take a value and only shape the output.
-const _readValueFlags = {'-q', '--jq', '-t', '--template', '--cache'};
+/// `gh api` flags that take a value. `--jq` is not here: gh's jq can read
+/// the environment, including `GH_TOKEN`.
+const _readValueFlags = {'--cache'};
 
 /// `gh api` flags that add a request body, which makes the request a write.
 const _bodyFlags = {'-f', '-F', '--field', '--raw-field', '--input'};
 
-/// Checks the arguments of `bin/gh_read_as`: a login, then a `gh api`
-/// request that can only be a GET.
+/// Checks the arguments of `bin/gh_read_as`, a login and then a `gh api`
+/// request that can only be a GET, and returns the `gh` arguments.
 ///
 /// Flags outside a small allowlist are rejected, so a new or combined flag
 /// fails closed. Throws [GhAsException] when the request is not allowed.
-void checkReadArgs(List<String> args) {
+List<String> planRead(List<String> args) {
   if (args.isEmpty || !isGitHubLogin(args.first)) {
     throw GhAsException('usage: gh_read_as <login> api <endpoint> [flags]');
   }
   if (args.length < 2 || args[1] != 'api') {
     throw GhAsException('only `gh api` requests are allowed');
+  }
+  if (args.any((a) => a.isEmpty || a.contains(RegExp(r'[\t\n\r]')))) {
+    throw GhAsException('arguments must be non-empty and on one line');
   }
   final endpoints = <String>[];
   for (var i = 2; i < args.length; i++) {
@@ -65,11 +61,15 @@ void checkReadArgs(List<String> args) {
   if (endpoints.length != 1) {
     throw GhAsException('expected one endpoint, got ${endpoints.length}');
   }
-  final endpoint = endpoints.single;
-  if (endpoint.startsWith('graphql')) {
+  _checkEndpoint(endpoints.single);
+  return args.sublist(1);
+}
+
+void _checkEndpoint(String endpoint) {
+  if (endpoint.replaceFirst(RegExp('^/+'), '').startsWith('graphql')) {
     throw GhAsException('graphql requests are not allowed');
   }
-  if (endpoint.contains('://') || endpoint.startsWith('//')) {
+  if (endpoint.contains('://')) {
     throw GhAsException('the endpoint must be a github.com API path');
   }
 }
@@ -146,16 +146,14 @@ Future<List<List<String>>> planWrite(
     throw GhAsException('unknown action `${args[1]}`\n$writeUsage');
   }
   final repo = args[2];
-  if (!_repoPattern.hasMatch(repo) ||
-      repo.endsWith('/.') ||
-      repo.endsWith('/..')) {
+  if (!isRepoName(repo)) {
     throw GhAsException('`$repo` is not an owner/repo name');
   }
   final target = args[3];
-  final pattern = action == WriteAction.approveForkRuns
-      ? _shaPattern
-      : _prPattern;
-  if (!pattern.hasMatch(target)) {
+  final valid = action == WriteAction.approveForkRuns
+      ? isFullSha(target)
+      : _prPattern.hasMatch(target);
+  if (!valid) {
     throw GhAsException('`$target` is not a ${action.target}');
   }
   const post = ['api', '--method', 'POST', '--silent'];

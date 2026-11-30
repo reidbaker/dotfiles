@@ -4,17 +4,6 @@
 #
 # Usage: gh_read_as <login> api <endpoint> [flags]
 #
-# bin/gh_as_policy.dart checks the request first. The token of <login> goes
-# only into the environment of the one gh process: never argv, output or a
-# file. Exit 64: request refused. Exit 77: no token for <login>.
-set -euo pipefail
-
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-dart "$root/bin/gh_as_policy.dart" read "$@"
-
-if ! token="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token \
-  --hostname github.com --user "$1" 2>/dev/null)" || [[ -z "$token" ]]; then
-  echo "gh_read_as: cannot read the gh token for $1 (see gh auth status)" >&2
-  exit 77
-fi
-GH_TOKEN="$token" exec env -u GH_DEBUG -u DEBUG -u GH_HOST gh "${@:2}"
+# Allowed flags: --paginate, --slurp, --silent, -i/--include, --cache <ttl>,
+# -X/--method GET. Pipe the output to jq to filter it. See bin/gh_as.
+exec "$(dirname "${BASH_SOURCE[0]}")/gh_as" read "$@"

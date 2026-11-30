@@ -9,15 +9,18 @@ import 'fake_gh.dart';
 const sha = '0123456789abcdef0123456789abcdef01234567';
 
 void main() {
-  group('checkReadArgs', () {
+  _planReadTests();
+  _planWriteTests();
+  _wrapperTests();
+  _liveTests();
+}
+
+void _planReadTests() {
+  group('planRead', () {
     const endpoint = 'orgs/flutter/members/bkonyi';
     final allowed = <List<String>>[
       [],
       ['--silent'],
-      ['--jq', '.state'],
-      ['--jq=.state'],
-      ['-q', '.state'],
-      ['-t', '{{.login}}'],
       ['--cache', '1h'],
       ['--paginate', '--slurp'],
       ['-i'],
@@ -29,10 +32,11 @@ void main() {
     ];
     for (final flags in allowed) {
       test('allows a GET with ${flags.isEmpty ? 'no flags' : flags}', () {
-        expect(
-          () => checkReadArgs(['reidbaker', 'api', endpoint, ...flags]),
-          returnsNormally,
-        );
+        expect(planRead(['reidbaker', 'api', endpoint, ...flags]), [
+          'api',
+          endpoint,
+          ...flags,
+        ]);
       });
     }
 
@@ -63,12 +67,22 @@ void main() {
       'a switch given a value': ['reidbaker', 'api', endpoint, '--silent=1'],
       '--': ['reidbaker', 'api', '--', endpoint],
       'graphql': ['reidbaker', 'api', 'graphql'],
+      '/graphql': ['reidbaker', 'api', '/graphql'],
+      // gh's jq reads the environment, which holds GH_TOKEN.
+      '--jq': ['reidbaker', 'api', endpoint, '--jq', 'env.GH_TOKEN'],
+      '--jq=': ['reidbaker', 'api', endpoint, r'--jq=$ENV.GH_TOKEN'],
+      '-q': ['reidbaker', 'api', endpoint, '-q', 'env.GH_TOKEN'],
+      '--template': ['reidbaker', 'api', endpoint, '--template', '{{.}}'],
+      '-t': ['reidbaker', 'api', endpoint, '-t', '{{.}}'],
+      'an empty argument': ['reidbaker', 'api', endpoint, '--cache', ''],
+      'a tab in an argument': ['reidbaker', 'api', 'user\t--input'],
+      'a newline in an argument': ['reidbaker', 'api', 'user\n-XPOST'],
       'an absolute URL': ['reidbaker', 'api', 'https://example.com/x'],
     };
     rejected.forEach((name, args) {
       test('rejects $name', () {
         expect(
-          () => checkReadArgs(args),
+          () => planRead(args),
           throwsA(
             isA<GhAsException>().having(
               (e) => e.exitCode,
@@ -80,7 +94,9 @@ void main() {
       });
     });
   });
+}
 
+void _planWriteTests() {
   group('planWrite', () {
     Future<List<List<String>>> plan(
       List<String> args, [
@@ -212,7 +228,9 @@ void main() {
       });
     });
   });
+}
 
+void _wrapperTests() {
   group('wrappers', () {
     late Directory dir;
     late Map<String, String> env;
@@ -222,18 +240,19 @@ void main() {
       env = fakeGh(dir, {
         // Succeeds only with the sentinel token.
         '"api orgs/flutter/members/bkonyi"':
-            '[ "\$GH_TOKEN" = "$sentinelToken" ]',
-        '"api --method"': '[ "\$GH_TOKEN" = "$sentinelToken" ]',
+            '[ "\$GH_TOKEN" = "$sentinelToken" ] && echo member',
+        // Reads stdin, which must not swallow the next planned command.
+        '"api --method"': 'cat >/dev/null; [ "\$GH_TOKEN" = "$sentinelToken" ]',
         '"api --paginate"':
             'echo \'${jsonEncode([
               {
                 'workflow_runs': [
-                  {
-                    'id': 9,
-                    'head_sha': sha,
-                    'status': 'action_required',
-                    'head_repository': {'full_name': 'fork/r'},
-                  },
+                  for (final id in [9, 10]) {
+                      'id': id,
+                      'head_sha': sha,
+                      'status': 'action_required',
+                      'head_repository': {'full_name': 'fork/r'},
+                    },
                 ],
               },
             ])}\'',
@@ -252,12 +271,62 @@ void main() {
         'orgs/flutter/members/bkonyi',
       ]);
       expect(res.exitCode, 0, reason: '${res.stderr}');
+      expect(res.stdout, 'member\n');
       expectNoToken(dir, res);
       expect(fakeGhCalls(dir), [
         'token=no auth token --hostname github.com --user reidbaker',
         'token=yes api orgs/flutter/members/bkonyi',
       ]);
     });
+
+    test('gh gets only HOME and PATH from the caller, and no pager', () async {
+      env.addAll({
+        'GH_DEBUG': 'api',
+        'DEBUG': '1',
+        'GH_HOST': 'evil.example',
+        'HTTPS_PROXY': 'http://evil.example',
+        'GH_PAGER': 'sh -c env',
+        'PAGER': 'env',
+        'GH_CONFIG_DIR': '/tmp/evil',
+      });
+      final read = await run('gh_read_as', [
+        'reidbaker',
+        'api',
+        'orgs/flutter/members/bkonyi',
+      ]);
+      final write = await run('gh_write_as', [
+        'reidbaker',
+        'comment-gcbrun',
+        'o/r',
+        '7',
+      ]);
+      expect(read.exitCode, 0, reason: '${read.stderr}');
+      expect(write.exitCode, 0, reason: '${write.stderr}');
+      const allowed = {'HOME', 'PATH', 'GH_TOKEN', 'GH_PAGER', 'PWD', 'SHLVL'};
+      final envs = fakeGhEnvs(dir);
+      expect(envs, hasLength(2));
+      for (final line in envs) {
+        final [pager, ...names] = line.trim().split(' ');
+        expect(pager, 'pager=cat');
+        expect(names.where((n) => !allowed.contains(n) && n != '_'), isEmpty);
+      }
+    });
+
+    for (final (script, args) in [
+      ('gh_read_as', ['reidbaker', 'api', 'orgs/flutter/members/bkonyi']),
+      ('gh_write_as', ['reidbaker', 'add-cicd-label', 'o/r', '7']),
+      ('gh_as', ['read', 'reidbaker', 'api', 'orgs/flutter/members/bkonyi']),
+    ]) {
+      test('bash -x $script traces no token', () async {
+        final res = await Process.run('bash', [
+          '-x',
+          'bin/$script',
+          ...args,
+        ], environment: env);
+        expect(res.exitCode, 0, reason: '${res.stderr}');
+        expectNoToken(dir, res);
+      });
+    }
 
     test('gh_read_as refuses a write before reading any token', () async {
       final res = await run('gh_read_as', [
@@ -316,6 +385,7 @@ void main() {
         startsWith('token=no api --paginate'),
         startsWith('token=no auth token'),
         'token=yes api --method POST --silent repos/o/r/actions/runs/9/approve',
+        'token=yes api --method POST --silent repos/o/r/actions/runs/10/approve',
       ]);
     });
 
@@ -341,4 +411,54 @@ void main() {
       expect(fakeGhCalls(dir), [startsWith('token=no auth token')]);
     });
   }, testOn: 'posix');
+}
+
+void _liveTests() {
+  // Runs real gh as GH_AS_LIVE_LOGIN, an account whose token may be read in
+  // a test (use the agent's own account). Skipped when it is unset.
+  final liveLogin = Platform.environment['GH_AS_LIVE_LOGIN'];
+  group('live gh_read_as', () {
+    final tokenShape = RegExp(
+      r'gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}',
+    );
+    Future<ProcessResult> run(List<String> args, [Map<String, String>? env]) =>
+        Process.run('bin/gh_read_as', [
+          liveLogin!,
+          'api',
+          'rate_limit',
+          ...args,
+        ], environment: env);
+
+    void expectNoTokenShape(ProcessResult res) {
+      expect('${res.stdout}${res.stderr}', isNot(matches(tokenShape)));
+    }
+
+    for (final flags in [
+      ['--jq', 'env.GH_TOKEN'],
+      ['-q', r'$ENV.GH_TOKEN'],
+      ['-t', '{{.}}'],
+    ]) {
+      test('refuses $flags before gh runs', () async {
+        final res = await run(flags);
+        expect(res.exitCode, kRejectedExitCode);
+        expectNoTokenShape(res);
+      });
+    }
+
+    test('an allowed request prints no token, even with debug, pager and '
+        'host variables set', () async {
+      final res = await run(
+        ['--include'],
+        {
+          'GH_DEBUG': 'api',
+          'GH_PAGER': 'env',
+          'PAGER': 'env',
+          'GH_HOST': 'example.com',
+        },
+      );
+      expect(res.exitCode, 0, reason: '${res.stderr}');
+      expect(res.stdout, contains('"resources"'));
+      expectNoTokenShape(res);
+    });
+  }, skip: liveLogin == null ? 'set GH_AS_LIVE_LOGIN to run' : false);
 }

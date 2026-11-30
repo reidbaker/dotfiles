@@ -8,22 +8,5 @@
 #   comment-gcbrun       <owner/repo> <PR number>
 #   approve-fork-runs    <owner/repo> <head SHA>
 #
-# bin/gh_as_policy.dart refuses anything else and plans the exact gh
-# commands. The token of <login> goes only into the environment of those gh
-# processes: never argv, output or a file. Exit 64: request refused. Exit 77:
-# no token for <login>.
-set -euo pipefail
-
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-plan="$(dart "$root/bin/gh_as_policy.dart" write "$@")"
-[[ -n "$plan" ]] || exit 0
-
-if ! token="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token \
-  --hostname github.com --user "$1" 2>/dev/null)" || [[ -z "$token" ]]; then
-  echo "gh_write_as: cannot read the gh token for $1 (see gh auth status)" >&2
-  exit 77
-fi
-while IFS=$'\t' read -r -a command; do
-  GH_TOKEN="$token" env -u GH_DEBUG -u DEBUG -u GH_HOST gh "${command[@]}"
-  echo "done: gh ${command[*]}"
-done <<<"$plan"
+# Anything else is refused. See bin/gh_as.
+exec "$(dirname "${BASH_SOURCE[0]}")/gh_as" write "$@"

@@ -1,6 +1,6 @@
 import 'package:yaml/yaml.dart';
 
-import '../gh_as/gh_as_policy.dart' show isGitHubLogin;
+import '../github_names.dart';
 
 /// Who counts as trusted when deciding whether a review may run a change's
 /// code without a security pass first.
