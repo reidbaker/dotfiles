@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dotfiles/src/pr_triage/github_fetcher.dart';
 import 'package:dotfiles/src/pr_triage/ready_check.dart';
+import 'package:dotfiles/src/pr_triage/settling_reply.dart';
 import 'package:test/test.dart';
 
 const _spec = PrSpec('o/r', 7);
@@ -32,11 +33,13 @@ ThreadComment _comment(
   int hour, {
   bool bot = false,
   bool outdated = false,
+  String body = '',
 }) => ThreadComment(
   author: author,
   isBot: bot,
   createdAt: _at(hour),
   url: 'https://github.com/o/r/pull/7#c-$author-$hour',
+  body: body,
   outdated: outdated,
 );
 
@@ -67,6 +70,7 @@ void main() {
   group('parseReviewLog', _parseReviewLogTests);
   group('unreviewedCommits', _unreviewedCommitsTests);
   group('isBotAccount', _isBotAccountTests);
+  group('settlesThread', _settlesThreadTests);
   group('unansweredThreads', _unansweredThreadsTests);
   group('judgeReadiness', _judgeReadinessTests);
   group('ReadyChecker', _readyCheckerTests);
@@ -300,14 +304,89 @@ void _unansweredThreadsTests() {
     expect(unansweredThreads(pr, const {}).single.author, 'matt561');
   });
 
-  test("the user's reply answers another reviewer's thread", () {
+  test("the user's settling reply answers another reviewer's thread", () {
     final pr = _pr(
       threads: [
-        thread([_comment('matt561', 5), _comment('ReidBaker', 6)]),
+        thread([
+          _comment('matt561', 5),
+          _comment('ReidBaker', 6, body: 'Fine as is: the caller checks null.'),
+        ]),
       ],
     );
     expect(unansweredThreads(pr, const {}, user: 'reidbaker'), isEmpty);
     expect(unansweredThreads(pr, const {}), hasLength(1));
+  });
+
+  test("the user's '+1 please fix' leaves the fix to the author", () {
+    final pr = _pr(
+      threads: [
+        thread([
+          _comment('matt561', 5),
+          _comment('reidbaker', 6, body: '+1 please fix'),
+        ]),
+      ],
+    );
+    final waiting = unansweredThreads(pr, const {}, user: 'reidbaker');
+    expect(waiting.single.author, 'reidbaker');
+  });
+
+  test("the user's agreement with a request leaves the work to the author", () {
+    final pr = _pr(
+      threads: [
+        thread([
+          _comment('matt561', 5),
+          _comment('reidbaker', 6, body: 'Agreed. Rename it to fetchAll.'),
+        ]),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}, user: 'reidbaker'), hasLength(1));
+  });
+
+  test('an author reply after the user agrees answers it', () {
+    final pr = _pr(
+      threads: [
+        thread([
+          _comment('matt561', 5),
+          _comment('reidbaker', 6, body: '+1'),
+          _comment('agent', 7, body: 'Done in abc123.'),
+        ]),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}, user: 'reidbaker'), isEmpty);
+  });
+
+  test('a code change after the user agrees answers it', () {
+    final pr = _pr(
+      commits: [
+        _commit(_a, [_base], 0),
+        _commit(_b, [_a], 8),
+      ],
+      threads: [
+        thread([
+          _comment('matt561', 5, outdated: true),
+          _comment('reidbaker', 6, outdated: true, body: '+1 please fix'),
+        ]),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}, user: 'reidbaker'), isEmpty);
+  });
+
+  test('a code change before the user agrees does not answer it', () {
+    // The thread may have gone outdated before the user asked for more.
+    final pr = _pr(
+      commits: [
+        _commit(_a, [_base], 0),
+        _commit(_b, [_a], 5),
+        _commit(_c, [_b], 8),
+      ],
+      threads: [
+        thread([
+          _comment('matt561', 4, outdated: true),
+          _comment('reidbaker', 6, outdated: true, body: '+1 please fix'),
+        ]),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}, user: 'reidbaker'), hasLength(1));
   });
 
   test("the user's reply does not answer the user's own thread", () {
@@ -330,7 +409,7 @@ void _unansweredThreadsTests() {
       threads: [
         thread([
           _comment('matt561', 5),
-          _comment('reidbaker', 6),
+          _comment('reidbaker', 6, body: 'No change needed.'),
           _comment('matt561', 7),
         ]),
       ],
@@ -348,6 +427,41 @@ void _unansweredThreadsTests() {
       ],
     );
     expect(unansweredThreads(pr, const {}), isEmpty);
+  });
+}
+
+void _settlesThreadTests() {
+  test('a settling phrase with only an explanation settles', () {
+    for (final body in [
+      'No change needed.',
+      'Fine as is: the caller already checks for null.',
+      'Keep it as-is, this runs once at startup.',
+      'Working as intended. The cache is cleared on reload.',
+      'Won’t fix, the old API is going away.',
+      '> Could you rename this?\n\nNo changes needed here.',
+    ]) {
+      expect(settlesThread(body), isTrue, reason: body);
+    }
+  });
+
+  test('a request, agreement, or question does not settle', () {
+    for (final body in [
+      '+1 please fix',
+      'Agreed. Rename it to fetchAll.',
+      '+1',
+      'Good catch.',
+      'Yes, this should be final.',
+      'It reads a file, so it has to be async.',
+      'Fine as is?',
+      'No change needed here, but please fix the typo below.',
+      'Fine as is, though a comment would help.',
+      'No change needed. Add a test instead.',
+      'This is not fine as is.',
+      "It isn't ok as is.",
+      '',
+    ]) {
+      expect(settlesThread(body), isFalse, reason: body);
+    }
   });
 }
 
@@ -505,6 +619,7 @@ void _readyCheckerTests() {
           'author': {'login': login, '__typename': type},
           'createdAt': _at(h).toIso8601String(),
           'url': 'u-$login',
+          'body': 'from $login',
           'outdated': type == 'Bot',
         },
       ],
@@ -541,6 +656,7 @@ void _readyCheckerTests() {
     expect(pr.commits.first.parents, [_base]);
     expect(pr.threads, hasLength(2));
     expect(pr.threads.first.comments.single.outdated, isFalse);
+    expect(pr.threads.first.comments.single.body, 'from matt561');
     expect(pr.threads.last.comments.single.isBot, isTrue);
     expect(pr.threads.last.comments.single.outdated, isTrue);
     expect(pr.opinionatedReviews.single.author, 'matt561');

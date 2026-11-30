@@ -271,15 +271,23 @@ any PR is not ready. `READY` needs all three:
    for that repo in `~/.agents/review-log.jsonl` (an entry covers its
    `reviewed_sha` and every ancestor; short SHAs match as prefixes).
 2. No unresolved inline review thread whose last human comment is from a
-   reviewer. A commit dated after the comment counts as the answer only when
-   the thread has a single human comment and GitHub marks it outdated; any
-   follow-up comment needs an answerer's reply.
+   reviewer. A commit dated after that comment counts as the answer only when
+   GitHub marks the thread outdated, no answerer has replied in it, and no
+   non-merge commit falls between its first and last human comments. Once an
+   answerer has replied, a follow-up needs an answerer's reply.
 3. No human reviewer's latest approval or change request is `CHANGES_REQUESTED`
    (a later plain comment does not clear it).
 
 Answerers are the PR author, or the `--agent`/`--ignore-author` logins when
-given. A reply from `--user <login>` (default `reidbaker`) also answers a thread
-another reviewer started; a thread `--user` started still waits for an answerer.
+given. The last reply from `--user <login>` (default `reidbaker`) answers a
+thread another reviewer started only when it settles the thread with no work
+left: it contains a settling phrase (`no change needed`, `fine as is`,
+`keep as is`, `works as intended`, `won't fix`) and, outside that phrase and any
+`>` quote, no `?`, agreement (`+1`, `agreed`, `good catch`, `yes`), request word
+(`please`, `should`), caveat (`but`, `though`), or edit verb (`fix`, `rename`,
+`add`). Any other `--user` reply, such as "+1 please fix" or a bare answer to a
+question, leaves the work to the PR author: the thread waits for an answerer's
+reply or a code change. A thread `--user` started still waits for an answerer.
 `--threads` still lists threads `--ready` counts as answered by `--user` (unless
 in `--ignore-author`) or by code (reply to those anyway). Not checked: PR-level
 comments, review bodies without `CHANGES_REQUESTED`, and conflict fixes inside
