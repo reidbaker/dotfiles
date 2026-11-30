@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'github_fetcher.dart';
-import 'settling_reply.dart';
 
 /// A commit that an `adversarial-review` pass covered, as logged in the
 /// review log.
@@ -74,7 +73,6 @@ class ThreadComment {
     required this.isBot,
     required this.createdAt,
     required this.url,
-    this.body = '',
     this.outdated = false,
   });
 
@@ -82,9 +80,6 @@ class ThreadComment {
   final bool isBot;
   final DateTime createdAt;
   final String url;
-
-  /// The comment text, as written in Markdown.
-  final String body;
 
   /// Whether GitHub marks the comment outdated: the lines it is on changed.
   final bool outdated;
@@ -172,20 +167,15 @@ Set<String> _answering(PrSnapshot pr, Set<String> answerers) => {
 /// answer.
 ///
 /// A thread waits when its last non-bot comment is by someone other than the
-/// answerers (see [_answering]), unless [user] settled it or code answered
-/// it.
+/// answerers (see [_answering]), unless code or [user] answered it. Code
+/// answers only a thread with a single human comment, when GitHub marks it
+/// outdated and a non-merge commit on the PR is dated after it. GitHub marks
+/// every comment in a thread outdated together, so a follow-up comment needs
+/// a reply.
 ///
-/// [user] is the human the agents work for. Their last reply settles a
-/// thread another reviewer started only when [settlesThread] says it leaves
-/// no work. A reply that asks for a change or agrees with one waits for an
-/// answerer. A thread [user] started still waits for an answerer, because
-/// there [user] is the reviewer.
-///
-/// Code answers a thread no answerer has replied to, when GitHub marks it
-/// outdated and a non-merge commit is dated after its last human comment but
-/// none between its first and last human comments. GitHub marks every
-/// comment in a thread outdated together, so a commit in between may have
-/// outdated the thread before the last comment asked for more.
+/// [user] is the human the agents work for. Their reply answers a thread that
+/// another reviewer started. A thread [user] started still waits for an
+/// answerer, because there [user] is the reviewer.
 ///
 /// Threads with only bot comments are skipped.
 List<ThreadComment> unansweredThreads(
@@ -194,10 +184,7 @@ List<ThreadComment> unansweredThreads(
   String? user,
 }) {
   final answering = _answering(pr, answerers);
-  final codeTimes = [
-    for (final c in pr.commits)
-      if (!c.isMerge) c.committedAt,
-  ];
+  final lastCode = _lastCodeCommitTime(pr.commits);
   final out = <ThreadComment>[];
   for (final thread in pr.threads) {
     if (thread.resolved) continue;
@@ -205,38 +192,21 @@ List<ThreadComment> unansweredThreads(
     if (humans.isEmpty) continue;
     final last = humans.last;
     if (answering.contains(last.author.toLowerCase())) continue;
-    if (_userSettled(humans, user)) continue;
-    if (_answeredByCode(humans, answering, codeTimes)) continue;
+    if (_userAnswered(humans, user)) continue;
+    final codeAfter = lastCode != null && lastCode.isAfter(last.createdAt);
+    if (humans.length == 1 && last.outdated && codeAfter) continue;
     out.add(last);
   }
   return out;
 }
 
-/// Whether [user] wrote the last of [humans], in a thread someone else
-/// started, and that reply settles the thread.
-bool _userSettled(List<ThreadComment> humans, String? user) {
+/// Whether [user] wrote the last of [humans] in a thread someone else
+/// started.
+bool _userAnswered(List<ThreadComment> humans, String? user) {
   if (user == null || user.isEmpty) return false;
   final login = user.toLowerCase();
   return humans.last.author.toLowerCase() == login &&
-      humans.first.author.toLowerCase() != login &&
-      settlesThread(humans.last.body);
-}
-
-/// Whether a code change answered the thread of [humans]. See
-/// [unansweredThreads].
-bool _answeredByCode(
-  List<ThreadComment> humans,
-  Set<String> answering,
-  List<DateTime> codeTimes,
-) {
-  final first = humans.first.createdAt;
-  final last = humans.last.createdAt;
-  if (!humans.last.outdated) return false;
-  if (humans.any((c) => answering.contains(c.author.toLowerCase()))) {
-    return false;
-  }
-  final between = codeTimes.any((t) => t.isAfter(first) && !t.isAfter(last));
-  return !between && codeTimes.any((t) => t.isAfter(last));
+      humans.first.author.toLowerCase() != login;
 }
 
 /// The human reviewers, other than the answerers, whose latest review
@@ -250,6 +220,15 @@ List<String> changesRequestedBy(PrSnapshot pr, Set<String> answerers) {
           !answering.contains(r.author.toLowerCase()))
         r.author,
   ];
+}
+
+DateTime? _lastCodeCommitTime(List<PrCommit> commits) {
+  DateTime? last;
+  for (final c in commits) {
+    if (c.isMerge) continue;
+    if (last == null || c.committedAt.isAfter(last)) last = c.committedAt;
+  }
+  return last;
 }
 
 /// The result of `--ready` for one pull request.
@@ -398,7 +377,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
         nodes {
           isResolved
           comments(last: 100) {
-            nodes { author { login __typename } body createdAt url outdated }
+            nodes { author { login __typename } createdAt url outdated }
           }
         }
       }
@@ -469,7 +448,6 @@ ThreadComment _parseComment(Map c) {
     isBot: isBot,
     createdAt: DateTime.parse(c['createdAt'] as String),
     url: c['url'] as String? ?? '',
-    body: c['body'] as String? ?? '',
     outdated: c['outdated'] == true,
   );
 }
