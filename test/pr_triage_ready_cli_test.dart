@@ -105,8 +105,8 @@ void main() {
   });
 
   /// Writes one unresolved thread on a PR by [author], with a comment from
-  /// each of [logins] in order. Every comment's text is [body].
-  void writeThread(String author, List<String> logins, {String body = ''}) {
+  /// each of [logins] in order.
+  void writeThread(String author, List<String> logins) {
     File('${dir.path}/threads.json').writeAsStringSync(
       jsonEncode({
         'data': {
@@ -126,7 +126,6 @@ void main() {
                             'author': {'login': login, '__typename': 'User'},
                             'createdAt': '2026-11-02T00:00:00Z',
                             'url': 'u-$login',
-                            'body': body,
                           },
                       ],
                     },
@@ -157,30 +156,25 @@ void main() {
     expect(withAgent.exitCode, 0, reason: '${withAgent.stdout}');
   });
 
-  test('--user names whose settling reply answers a reviewer, reidbaker by '
-      'default', () async {
-    writeThread('agent', ['matt561', 'reidbaker'], body: 'Fine as is.');
-    final log = writeLog(head);
-    final byDefault = await run(['--pr', 'o/r#7', '--review-log', log]);
-    expect(byDefault.exitCode, 0, reason: '${byDefault.stdout}');
-    final other = await run([
-      '--pr',
-      'o/r#7',
-      '--review-log',
-      log,
-      '--user',
-      'someone-else',
-    ]);
-    expect(other.exitCode, 1, reason: '${other.stdout}');
-    expect(other.stdout, contains('u-reidbaker'));
-  });
-
-  test('a --user reply that asks for a fix waits for the author', () async {
-    writeThread('agent', ['matt561', 'reidbaker'], body: '+1 please fix');
-    final res = await run(['--pr', 'o/r#7', '--review-log', writeLog(head)]);
-    expect(res.exitCode, 1, reason: '${res.stdout}');
-    expect(res.stdout, contains('u-reidbaker'));
-  });
+  test(
+    '--user names whose reply answers a reviewer, reidbaker by default',
+    () async {
+      writeThread('agent', ['matt561', 'reidbaker']);
+      final log = writeLog(head);
+      final byDefault = await run(['--pr', 'o/r#7', '--review-log', log]);
+      expect(byDefault.exitCode, 0, reason: '${byDefault.stdout}');
+      final other = await run([
+        '--pr',
+        'o/r#7',
+        '--review-log',
+        log,
+        '--user',
+        'someone-else',
+      ]);
+      expect(other.exitCode, 1, reason: '${other.stdout}');
+      expect(other.stdout, contains('u-reidbaker'));
+    },
+  );
 
   test('exits 64 without --pr', () async {
     final res = await run([]);

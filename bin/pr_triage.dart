@@ -97,10 +97,7 @@ ArgParser _buildParser() => ArgParser()
     defaultsTo: 'reidbaker',
     help:
         '--ready: the human the agents work for. Their reply answers a '
-        'thread another reviewer started only when it settles the thread '
-        'with no work left ("no change needed", "fine as is") and asks for '
-        'nothing else. A reply like "+1 please fix" waits for the PR '
-        "author's reply or a code change.",
+        'thread another reviewer started.',
   )
   ..addOption('since', help: '--threads: ISO time or duration (e.g. 6h).')
   ..addOption(
