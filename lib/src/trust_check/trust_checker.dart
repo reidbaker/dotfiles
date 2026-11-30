@@ -113,7 +113,7 @@ class TrustChecker {
     if (config.membershipAccount == null &&
         verdicts.any((v) => v.via == _notAMember)) {
       _warn(
-        'note: lookups ran as the active gh account, which cannot see '
+        'note: lookups ran as the active gh account, which may not see '
         'private org members. If a member shows as UNTRUSTED, set '
         'membership_account in the config.',
       );
@@ -248,8 +248,9 @@ class _MembershipLookups {
   /// The account the next lookup runs as, or null for the active account.
   String? account;
 
-  /// Runs `gh api <apiArgs>`. When the wrapper fails for any reason other
-  /// than a gh answer (exit 0 or 1), warns once and runs this lookup and
+  /// Runs `gh api <apiArgs>`. When the wrapper gives anything other than a
+  /// membership answer (success or HTTP 404), such as a missing token, bad
+  /// credentials or a network error, warns once and runs this lookup and
   /// every later one as the active account.
   Future<ProcessResult> run(List<String> apiArgs) async {
     final login = account;
@@ -258,11 +259,14 @@ class _MembershipLookups {
       var reason = 'no gh_read_as path';
       if (exe != null) {
         final res = await runner(exe, [login, 'api', ...apiArgs]);
-        if (res.exitCode == 0 || res.exitCode == 1) return res;
+        final stderr = '${res.stderr}'.trim();
+        if (res.exitCode == 0 ||
+            (res.exitCode == 1 && stderr.contains('(HTTP 404)'))) {
+          return res;
+        }
         reason = res.exitCode == kTokenUnavailableExitCode
             ? 'no gh token for "$login"'
-            : 'gh_read_as exited ${res.exitCode}: '
-                  '${'${res.stderr}'.trim().split('\n').first}';
+            : 'gh_read_as exited ${res.exitCode}: ${stderr.split('\n').first}';
       }
       warn(
         'warning: cannot run lookups as membership_account "$login" '

@@ -4,6 +4,7 @@
 #
 # Usage: gh_read_as <login> api <endpoint> [flags]
 #
-# Allowed flags: --paginate, --slurp, --silent, -i/--include, --cache <ttl>,
-# -X/--method GET. Pipe the output to jq to filter it. See bin/gh_as.
+# The allowed flags are listed in lib/src/gh_as/gh_as_policy.dart, and a
+# refused flag is named on stderr. --jq is refused; pipe the output to jq
+# instead. See bin/gh_as.
 exec "$(dirname "${BASH_SOURCE[0]}")/gh_as" read "$@"

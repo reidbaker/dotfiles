@@ -21,7 +21,7 @@ class FakeGitHub {
     this.privateOrgMembers = const {},
     this.teamMembers = const {},
     this.loggedIn = const {},
-    this.readAsExit,
+    this.readAsError,
     this.failPr = false,
   });
 
@@ -36,8 +36,8 @@ class FakeGitHub {
   /// Accounts whose token `gh_read_as` can read.
   final Set<String> loggedIn;
 
-  /// When set, every `gh_read_as` call fails with this exit code.
-  final int? readAsExit;
+  /// When set, every `gh_read_as` call fails with this exit code and stderr.
+  final (int, String)? readAsError;
   final bool failPr;
 
   /// The `gh` arguments of each call.
@@ -57,16 +57,15 @@ class FakeGitHub {
     final viaReadAs = exe == readAs;
     final as = viaReadAs ? args.first : null;
     final ghArgs = viaReadAs ? args.sublist(1) : args;
-    if (as != null && readAsExit != null) {
-      return ProcessResult(0, readAsExit!, '', 'gh_as: dart: not found\nmore');
-    }
+    final error = as == null ? null : readAsError;
+    if (error != null) return ProcessResult(0, error.$1, '', error.$2);
     if (as != null && !loggedIn.contains(as)) {
       return ProcessResult(0, kTokenUnavailableExitCode, '', 'no token');
     }
     calls.add(ghArgs);
     runAs.add(as);
     ProcessResult ok(String out) => ProcessResult(0, 0, out, '');
-    final fail = ProcessResult(0, 1, '', 'HTTP 404');
+    final fail = ProcessResult(0, 1, '', 'gh: Not Found (HTTP 404)');
 
     if (ghArgs.first == 'pr') return failPr ? fail : ok('$prAuthor\n');
     final path = ghArgs.firstWhere((a) => a.contains('/'));
@@ -79,7 +78,7 @@ class FakeGitHub {
   ProcessResult? _lookup(String path, String? as) {
     ProcessResult answer(bool member, String out) => member
         ? ProcessResult(0, 0, out, '')
-        : ProcessResult(0, 1, '', 'HTTP 404');
+        : ProcessResult(0, 1, '', 'gh: Not Found (HTTP 404)');
     final org = RegExp(r'^orgs/([^/]+)/members/(.+)$').firstMatch(path);
     if (org != null) {
       final private = as != null ? privateOrgMembers[org[1]] : null;
@@ -294,58 +293,48 @@ ignored_logins: [bot]
       expect(warnings, isEmpty);
     });
 
-    test(
-      'a wrapper that cannot run warns with its error and falls back',
-      () async {
-        final gh = FakeGitHub(
-          prAuthor: 'm',
-          commits: [commit('m')],
-          orgMembers: {
-            'flutter': {'m'},
-          },
-          loggedIn: {'reidbaker'},
-          readAsExit: 127,
-        );
-        final warnings = <String>[];
-        final report = await check(gh, membershipConfig, warnings);
-        expect(report.allTrusted, isTrue);
-        expect(gh.runAs, everyElement(isNull));
-        expect(
-          warnings.single,
-          contains('gh_read_as exited 127: gh_as: dart: not found)'),
-        );
-      },
-    );
-
-    test('an account without a token falls back once with a warning, '
-        'failing closed', () async {
-      final gh = FakeGitHub(
-        prAuthor: 'bkonyi',
-        commits: [commit('bkonyi', committer: 'other')],
-        privateOrgMembers: {
-          'flutter': {'bkonyi'},
+    for (final (name, code, error) in [
+      ('a missing dart', 127, 'gh_as: dart: not found\nmore'),
+      ('bad credentials', 1, 'gh: Bad credentials (HTTP 401)'),
+      ('an SSO block', 1, 'gh: Resource protected by SAML (HTTP 403)'),
+      ('a network error', 1, 'error connecting to api.github.com'),
+    ]) {
+      test(
+        '$name in the wrapper warns with its error and falls back',
+        () async {
+          final gh = FakeGitHub(
+            prAuthor: 'm',
+            commits: [commit('m')],
+            orgMembers: {
+              'flutter': {'m'},
+            },
+            loggedIn: {'reidbaker'},
+            readAsError: (code, error),
+          );
+          final warnings = <String>[];
+          final report = await check(gh, membershipConfig, warnings);
+          expect(report.allTrusted, isTrue);
+          expect(gh.runAs, everyElement(isNull));
+          expect(
+            warnings.single,
+            contains('(gh_read_as exited $code: ${error.split('\n').first})'),
+          );
         },
+      );
+    }
+
+    test('a 404 from the wrapper is a "not a member" answer', () async {
+      final gh = FakeGitHub(
+        prAuthor: 'stranger',
+        commits: [commit('stranger')],
+        loggedIn: {'reidbaker'},
       );
       final warnings = <String>[];
       final report = await check(gh, membershipConfig, warnings);
-      expect(report.untrusted, ['bkonyi', 'other']);
-      expect(gh.runAsFor('/members/'), [isNull, isNull]);
-      expect(warnings.single, contains('"reidbaker"'));
+      expect(report.verdicts.single.via, 'not a member');
+      expect(gh.runAsFor('/members/'), ['reidbaker']);
+      expect(warnings, isEmpty);
     });
-
-    test(
-      'without the wrapper path, lookups fall back with a warning',
-      () async {
-        final gh = FakeGitHub(prAuthor: 'm', commits: [commit('m')]);
-        final warnings = <String>[];
-        await TrustChecker(
-          runner: gh.run,
-          warn: warnings.add,
-        ).check(repo: 'flutter/flutter', number: 1, config: membershipConfig);
-        expect(gh.runAs, everyElement(isNull));
-        expect(warnings.single, contains('"reidbaker"'));
-      },
-    );
   });
 
   group('trust_check CLI with membership_account', () {

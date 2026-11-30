@@ -415,22 +415,24 @@ void _wrapperTests() {
 
 void _liveTests() {
   // Runs real gh as GH_AS_LIVE_LOGIN, an account whose token may be read in
-  // a test (use the agent's own account). Skipped when it is unset.
+  // a test (use the agent's own account). Skipped when it is unset. The
+  // checks compare booleans, so a failure never prints the output.
   final liveLogin = Platform.environment['GH_AS_LIVE_LOGIN'];
   group('live gh_read_as', () {
     final tokenShape = RegExp(
       r'gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}',
     );
-    Future<ProcessResult> run(List<String> args, [Map<String, String>? env]) =>
-        Process.run('bin/gh_read_as', [
-          liveLogin!,
-          'api',
-          'rate_limit',
-          ...args,
-        ], environment: env);
+    List<String> command(List<String> flags) => [
+      'bin/gh_read_as',
+      liveLogin!,
+      'api',
+      'rate_limit',
+      ...flags,
+    ];
 
     void expectNoTokenShape(ProcessResult res) {
-      expect('${res.stdout}${res.stderr}', isNot(matches(tokenShape)));
+      final output = '${res.stdout}${res.stderr}';
+      expect(tokenShape.hasMatch(output), isFalse, reason: 'token in output');
     }
 
     for (final flags in [
@@ -439,25 +441,37 @@ void _liveTests() {
       ['-t', '{{.}}'],
     ]) {
       test('refuses $flags before gh runs', () async {
-        final res = await run(flags);
+        final [exe, ...args] = command(flags);
+        final res = await Process.run(exe, args);
         expect(res.exitCode, kRejectedExitCode);
         expectNoTokenShape(res);
       });
     }
 
-    test('an allowed request prints no token, even with debug, pager and '
-        'host variables set', () async {
-      final res = await run(
-        ['--include'],
-        {
-          'GH_DEBUG': 'api',
+    test('on a terminal, the caller\'s pager never runs and no token is '
+        'printed', () async {
+      // gh pages only on a terminal; `script` gives it one.
+      final cmd = command([]);
+      final res = await Process.run(
+        'script',
+        Platform.isMacOS
+            ? ['-q', '/dev/null', ...cmd]
+            : ['-qec', cmd.join(' '), '/dev/null'],
+        environment: {
           'GH_PAGER': 'env',
           'PAGER': 'env',
+          'GH_DEBUG': 'api',
           'GH_HOST': 'example.com',
         },
       );
-      expect(res.exitCode, 0, reason: '${res.stderr}');
-      expect(res.stdout, contains('"resources"'));
+      final out = '${res.stdout}';
+      expect(res.exitCode, 0);
+      expect(
+        out.contains(RegExp('^PATH=', multiLine: true)),
+        isFalse,
+        reason: 'the caller\'s pager ran',
+      );
+      expect(out.contains('"resources"'), isTrue, reason: 'no API response');
       expectNoTokenShape(res);
     });
   }, skip: liveLogin == null ? 'set GH_AS_LIVE_LOGIN to run' : false);
