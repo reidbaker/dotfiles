@@ -192,6 +192,17 @@ void _excerptTests() {
     );
   });
 
+  test('a fence closes only with a matching fence', () {
+    expect(
+      excerpt('````\n```\n> still code\n````\n> quoted\nOk.'),
+      '```` ``` > still code ```` Ok.',
+    );
+  });
+
+  test('keeps quote marks in an indented code block', () {
+    expect(excerpt('Try:\n\n    > not a quote'), 'Try: > not a quote');
+  });
+
   test('does not split an emoji when shortening', () {
     // The cut at 99 code units would land between the emoji's two halves.
     final shortened = excerpt('${'a' * 98}😀 and more text');
@@ -401,8 +412,8 @@ void _judgeReadinessTests() {
       '  Judge each thread and push any fix it needs. Then, when the user '
           'you work for spoke last, reply in the thread with the fix SHA, or '
           'say that no change is needed. When another human spoke last, '
-          'draft the reply for the user to post. The thread waits until a '
-          'reply is posted or the thread is resolved.',
+          'draft the reply for the user to post; that thread waits until it '
+          'is resolved.',
     ]);
   });
 

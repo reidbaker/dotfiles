@@ -93,21 +93,34 @@ class ThreadComment {
 
 const int _excerptLength = 100;
 final RegExp _whitespace = RegExp(r'\s+');
-final RegExp _fence = RegExp(r'^\s*(```|~~~)');
-final RegExp _quote = RegExp(r'^\s*>');
+final RegExp _fence = RegExp(r'^ {0,3}(`{3,}|~{3,})');
+// Four or more spaces make an indented code block, not a quote.
+final RegExp _quote = RegExp(r'^ {0,3}>');
 
 bool _isHighSurrogate(int codeUnit) => codeUnit >= 0xD800 && codeUnit <= 0xDBFF;
 
 /// [markdown] without its `>` quoted lines, keeping lines in code fences.
 String _withoutQuotes(String markdown) {
-  var inFence = false;
+  String? openFence;
   final kept = <String>[];
   for (final line in const LineSplitter().convert(markdown)) {
-    if (_fence.hasMatch(line)) inFence = !inFence;
-    if (inFence || !_quote.hasMatch(line)) kept.add(line);
+    final fence = _fence.firstMatch(line)?.group(1);
+    if (openFence == null) {
+      openFence = fence;
+    } else if (fence != null && _closes(fence, openFence)) {
+      openFence = null;
+      kept.add(line);
+      continue;
+    }
+    if (openFence != null || !_quote.hasMatch(line)) kept.add(line);
   }
   return kept.join('\n');
 }
+
+/// Whether [fence] closes a code block opened with [open]: the same
+/// character, at least as many times.
+bool _closes(String fence, String open) =>
+    fence[0] == open[0] && fence.length >= open.length;
 
 /// One inline review thread.
 class ReviewThread {
@@ -255,8 +268,7 @@ const String _waitingAdvice =
     'Judge each thread and push any fix it needs. Then, when the user you '
     'work for spoke last, reply in the thread with the fix SHA, or say that '
     'no change is needed. When another human spoke last, draft the reply for '
-    'the user to post. The thread waits until a reply is posted or the '
-    'thread is resolved.';
+    'the user to post; that thread waits until it is resolved.';
 
 /// Decides whether [pr] is ready, given every review in the log.
 ReadyVerdict judgeReadiness(

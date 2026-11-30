@@ -291,7 +291,7 @@ NOT READY <owner/repo#N>: 1 open review thread ends with a comment from someone 
 How to answer: judge each thread and push any fix it needs. Then, when the user
 you work for spoke last, reply in the thread with the fix SHA, or say that no
 change is needed. When another human spoke last, draft the reply for the user
-to post. The thread waits until a reply is posted or the thread is resolved.
+to post; that thread waits until it is resolved.
 
 Not checked: PR-level comments, review bodies without `CHANGES_REQUESTED`, and
 conflict fixes inside merge commits (review those by hand). PRs with 250+
