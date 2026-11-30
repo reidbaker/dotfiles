@@ -40,7 +40,7 @@ void main() {
 
   test('ignores non-markdown files in the rules folder', () {
     write('AGENTS.md', 10);
-    write('.agents/rules/rules_config.json', 1000);
+    write('.agents/rules/notes.txt', 1000);
 
     final report = measureAgentDocs(fs, root, alwaysLoadedCap: 100);
 
@@ -75,5 +75,40 @@ void main() {
 
     expect(report.ok, isTrue);
     expect(report.alwaysLoadedFiles, isEmpty);
+  });
+
+  test('skips rules that rules_config.json does not enable', () {
+    write('AGENTS.md', 10);
+    write('.agents/rules/listed.md', 10);
+    write('.agents/rules/unlisted-draft.md', 1000);
+    fs
+        .file('$root/.agents/rules/rules_config.json')
+        .writeAsStringSync('{"rules": ["listed.md"]}');
+
+    final report = measureAgentDocs(fs, root, alwaysLoadedCap: 100);
+
+    expect(report.ok, isTrue);
+    expect(report.alwaysLoadedChars, 20);
+  });
+
+  test('checks the larger machine-scoped set, not both summed', () {
+    write('AGENTS.md', 10);
+    write('.agents/rules/mac-only.md', 50);
+    write('.agents/rules/cloudtop-only.md', 70);
+    fs.file('$root/.agents/rules/rules_config.json').writeAsStringSync('''
+{"rules": [
+  {"name": "mac-only.md", "machines": ["mac"]},
+  {"name": "cloudtop-only.md", "machines": ["cloudtop"]}
+]}''');
+
+    final report = measureAgentDocs(fs, root, alwaysLoadedCap: 100);
+
+    expect(report.ok, isTrue);
+    expect(report.machine, 'cloudtop');
+    expect(report.alwaysLoadedChars, 80);
+    expect(report.alwaysLoadedFiles, [
+      'AGENTS.md',
+      '.agents/rules/cloudtop-only.md',
+    ]);
   });
 }
