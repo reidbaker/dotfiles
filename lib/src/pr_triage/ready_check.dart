@@ -50,18 +50,10 @@ Map<String, dynamic>? _decodeLine(String line) {
 
 /// One commit on a pull request.
 class PrCommit {
-  const PrCommit({
-    required this.sha,
-    required this.parents,
-    required this.authoredAt,
-  });
+  const PrCommit({required this.sha, required this.parents});
 
   final String sha;
   final List<String> parents;
-
-  /// The git author date. A rebase or amend keeps it, unlike the committer
-  /// date, so a rebased commit does not look newer than it is.
-  final DateTime authoredAt;
 
   /// A merge commit brings in another branch, usually the base branch. It is
   /// not counted as code that needs review. This also skips conflict fixes
@@ -74,36 +66,48 @@ class ThreadComment {
   const ThreadComment({
     required this.author,
     required this.isBot,
-    required this.createdAt,
     required this.url,
     this.body = '',
-    this.outdated = false,
   });
 
   final String author;
   final bool isBot;
-  final DateTime createdAt;
   final String url;
 
   /// The comment text, as written in Markdown.
   final String body;
 
-  /// Whether GitHub marks the comment outdated: the lines it is on changed.
-  final bool outdated;
-
-  /// The start of [body] on one line, without `>` quotes when the comment
-  /// has its own text, so a reader can judge the comment without opening it.
+  /// The start of [body] on one line, so a reader can judge the comment
+  /// without opening it. Lines quoted with `>` outside code fences are
+  /// dropped when the comment has text of its own.
   String get excerpt {
-    final own = body.replaceAll(_quotedLine, '').trim();
+    final own = _withoutQuotes(body).trim();
     final text = (own.isEmpty ? body : own).replaceAll(_whitespace, ' ').trim();
     if (text.length <= _excerptLength) return text;
-    return '${text.substring(0, _excerptLength - 1)}…';
+    var end = _excerptLength - 1;
+    // Don't split a surrogate pair, such as an emoji.
+    if (_isHighSurrogate(text.codeUnitAt(end - 1))) end--;
+    return '${text.substring(0, end)}…';
   }
 }
 
 const int _excerptLength = 100;
-final RegExp _quotedLine = RegExp(r'^[ \t]*>.*$', multiLine: true);
 final RegExp _whitespace = RegExp(r'\s+');
+final RegExp _fence = RegExp(r'^\s*(```|~~~)');
+final RegExp _quote = RegExp(r'^\s*>');
+
+bool _isHighSurrogate(int codeUnit) => codeUnit >= 0xD800 && codeUnit <= 0xDBFF;
+
+/// [markdown] without its `>` quoted lines, keeping lines in code fences.
+String _withoutQuotes(String markdown) {
+  var inFence = false;
+  final kept = <String>[];
+  for (final line in const LineSplitter().convert(markdown)) {
+    if (_fence.hasMatch(line)) inFence = !inFence;
+    if (inFence || !_quote.hasMatch(line)) kept.add(line);
+  }
+  return kept.join('\n');
+}
 
 /// One inline review thread.
 class ReviewThread {
@@ -187,52 +191,22 @@ Set<String> _answering(PrSnapshot pr, Set<String> answerers) => {
 /// answer.
 ///
 /// A thread waits when its last non-bot comment is by someone other than the
-/// answerers (see [_answering]), unless code answered it. Whether a human's
-/// reply leaves work is for the calling agent to judge, so a reply from
-/// anyone, including the human the agents work for, still waits. Resolved
-/// threads and threads with only bot comments are skipped.
-///
-/// Code answers a thread no answerer has replied to, when GitHub marks it
-/// outdated and a non-merge commit was authored after its last human comment
-/// but none between its first and last human comments. Until an answerer
-/// replies, every comment in the thread, from any reviewer, is part of one
-/// request. GitHub marks every comment in a thread outdated together, so a
-/// commit in between may have outdated the thread before the last comment
-/// asked for more. Any commit that changes the lines counts, even one made
-/// for another reason.
+/// answerers (see [_answering]). Only an answerer's reply or resolving the
+/// thread settles it. Whether a human's comment leaves work, and whether a
+/// push addressed it, is for the calling agent to judge, so a comment from
+/// anyone else, including the human the agents work for, waits. Threads with
+/// only bot comments are skipped.
 List<ThreadComment> unansweredThreads(PrSnapshot pr, Set<String> answerers) {
   final answering = _answering(pr, answerers);
-  final codeTimes = [
-    for (final c in pr.commits)
-      if (!c.isMerge) c.authoredAt,
-  ];
   final out = <ThreadComment>[];
   for (final thread in pr.threads) {
     if (thread.resolved) continue;
-    final humans = [...thread.comments.where((c) => !c.isBot)];
+    final humans = thread.comments.where((c) => !c.isBot);
     if (humans.isEmpty) continue;
     if (answering.contains(humans.last.author.toLowerCase())) continue;
-    if (_answeredByCode(humans, answering, codeTimes)) continue;
     out.add(humans.last);
   }
   return out;
-}
-
-/// Whether a code change answered the thread of [humans]. See
-/// [unansweredThreads].
-bool _answeredByCode(
-  List<ThreadComment> humans,
-  Set<String> answering,
-  List<DateTime> codeTimes,
-) {
-  final first = humans.first.createdAt;
-  final last = humans.last.createdAt;
-  if (!humans.last.outdated) return false;
-  if (humans.any((c) => answering.contains(c.author.toLowerCase()))) {
-    return false;
-  }
-  final between = codeTimes.any((t) => t.isAfter(first) && !t.isAfter(last));
-  return !between && codeTimes.any((t) => t.isAfter(last));
 }
 
 /// The human reviewers, other than the answerers, whose latest review
@@ -271,14 +245,18 @@ class ReadyVerdict {
   String get report => [
     line,
     for (final c in waiting) '  - ${c.author} at ${c.url}: "${c.excerpt}"',
-    if (waiting.isNotEmpty) waitingAdvice,
+    if (waiting.isNotEmpty) '  $_waitingAdvice',
   ].join('\n');
-
-  /// Tells the agent how to answer a waiting thread.
-  static const String waitingAdvice =
-      '  Judge each thread: push the fix, or reply in the thread. If no work '
-      'remains, reply saying so.';
 }
+
+/// Tells the agent how to answer a waiting thread, within the PR comment
+/// reply rules.
+const String _waitingAdvice =
+    'Judge each thread and push any fix it needs. Then, when the user you '
+    'work for spoke last, reply in the thread with the fix SHA, or say that '
+    'no change is needed. When another human spoke last, draft the reply for '
+    'the user to post. The thread waits until a reply is posted or the '
+    'thread is resolved.';
 
 /// Decides whether [pr] is ready, given every review in the log.
 ReadyVerdict judgeReadiness(
@@ -294,8 +272,8 @@ ReadyVerdict judgeReadiness(
   if (waiting.isNotEmpty) {
     final noun = waiting.length == 1 ? 'thread ends' : 'threads end';
     reasons.add(
-      '${waiting.length} open review $noun with a human comment and no '
-      'agent reply or code change after it',
+      '${waiting.length} open review $noun with a comment from someone '
+      'other than the answerers',
     );
   }
   final blockers = changesRequestedBy(pr, answerers);
@@ -408,7 +386,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
         nodes {
           isResolved
           comments(last: 100) {
-            nodes { author { login __typename } body createdAt url outdated }
+            nodes { author { login __typename } body url }
           }
         }
       }
@@ -425,7 +403,6 @@ List<PrCommit> parseCommitPages(Object? pages) => [
       PrCommit(
         sha: row['sha'] as String,
         parents: [for (final p in row['parents'] as List) p['sha'] as String],
-        authoredAt: DateTime.parse(row['commit']['author']['date'] as String),
       ),
 ];
 
@@ -475,10 +452,8 @@ ThreadComment _parseComment(Map c) {
   return ThreadComment(
     author: login,
     isBot: isBot,
-    createdAt: DateTime.parse(c['createdAt'] as String),
     url: c['url'] as String? ?? '',
     body: c['body'] as String? ?? '',
-    outdated: c['outdated'] == true,
   );
 }
 

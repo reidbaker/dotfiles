@@ -17,10 +17,6 @@ void main() {
         'parents': [
           {'sha': 'e' * 40},
         ],
-        'commit': {
-          'author': {'date': '2026-11-01T00:00:00Z'},
-          'committer': {'date': '2026-11-01T00:00:00Z'},
-        },
       },
     ],
   ]);
@@ -59,11 +55,15 @@ void main() {
   });
   tearDown(() => dir.delete(recursive: true));
 
-  Future<ProcessResult> run(List<String> args) => Process.run(
-    Platform.resolvedExecutable,
-    ['run', 'bin/pr_triage.dart', '--ready', ...args],
-    environment: env,
-  );
+  /// Runs `--ready` with [args], passing `--agent` [agent] unless it is null.
+  Future<ProcessResult> run(List<String> args, {String? agent = 'agent'}) =>
+      Process.run(Platform.resolvedExecutable, [
+        'run',
+        'bin/pr_triage.dart',
+        '--ready',
+        if (agent != null) ...['--agent', agent],
+        ...args,
+      ], environment: env);
 
   String writeLog(String sha) {
     final path = '${dir.path}/review-log.jsonl';
@@ -147,18 +147,43 @@ void main() {
       ('helper-agent', 'Done.'),
     ]);
     final log = writeLog(head);
-    final without = await run(['--pr', 'o/r#7', '--review-log', log]);
-    expect(without.exitCode, 1, reason: '${without.stdout}');
-    expect(without.stdout, contains('u-helper-agent'));
-    final withAgent = await run([
+    final other = await run(['--pr', 'o/r#7', '--review-log', log]);
+    expect(other.exitCode, 1, reason: '${other.stdout}');
+    expect(other.stdout, contains('u-helper-agent'));
+    final helper = await run([
       '--pr',
       'o/r#7',
       '--review-log',
       log,
-      '--agent',
-      'helper-agent',
+    ], agent: 'helper-agent');
+    expect(helper.exitCode, 0, reason: '${helper.stdout}');
+  });
+
+  test('exits 64 without --agent', () async {
+    final res = await run([
+      '--pr',
+      'o/r#7',
+      '--review-log',
+      writeLog(head),
+    ], agent: null);
+    expect(res.exitCode, 64);
+    expect(res.stderr, contains('--ready requires --agent'));
+  });
+
+  test("on the user's own PR, the user's request still waits", () async {
+    // Without --agent, the PR author would be the answerer.
+    writeThread('reidbaker', [
+      ('matt561', 'Rename this.'),
+      ('reidbaker', '+1 please fix'),
     ]);
-    expect(withAgent.exitCode, 0, reason: '${withAgent.stdout}');
+    final res = await run([
+      '--pr',
+      'o/r#7',
+      '--review-log',
+      writeLog(head),
+    ], agent: 'reidbaker-agent');
+    expect(res.exitCode, 1, reason: '${res.stdout}');
+    expect(res.stdout, contains('u-reidbaker'));
   });
 
   test('a reidbaker request waits for the agent and is quoted', () async {
