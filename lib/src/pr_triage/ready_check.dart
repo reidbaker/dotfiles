@@ -53,12 +53,15 @@ class PrCommit {
   const PrCommit({
     required this.sha,
     required this.parents,
-    required this.committedAt,
+    required this.authoredAt,
   });
 
   final String sha;
   final List<String> parents;
-  final DateTime committedAt;
+
+  /// The git author date. A rebase or amend keeps it, unlike the committer
+  /// date, so a rebased commit does not look newer than it is.
+  final DateTime authoredAt;
 
   /// A merge commit brings in another branch, usually the base branch. It is
   /// not counted as code that needs review. This also skips conflict fixes
@@ -73,6 +76,7 @@ class ThreadComment {
     required this.isBot,
     required this.createdAt,
     required this.url,
+    this.body = '',
     this.outdated = false,
   });
 
@@ -81,9 +85,25 @@ class ThreadComment {
   final DateTime createdAt;
   final String url;
 
+  /// The comment text, as written in Markdown.
+  final String body;
+
   /// Whether GitHub marks the comment outdated: the lines it is on changed.
   final bool outdated;
+
+  /// The start of [body] on one line, without `>` quotes when the comment
+  /// has its own text, so a reader can judge the comment without opening it.
+  String get excerpt {
+    final own = body.replaceAll(_quotedLine, '').trim();
+    final text = (own.isEmpty ? body : own).replaceAll(_whitespace, ' ').trim();
+    if (text.length <= _excerptLength) return text;
+    return '${text.substring(0, _excerptLength - 1)}…';
+  }
 }
+
+const int _excerptLength = 100;
+final RegExp _quotedLine = RegExp(r'^[ \t]*>.*$', multiLine: true);
+final RegExp _whitespace = RegExp(r'\s+');
 
 /// One inline review thread.
 class ReviewThread {
@@ -167,46 +187,52 @@ Set<String> _answering(PrSnapshot pr, Set<String> answerers) => {
 /// answer.
 ///
 /// A thread waits when its last non-bot comment is by someone other than the
-/// answerers (see [_answering]), unless code or [user] answered it. Code
-/// answers only a thread with a single human comment, when GitHub marks it
-/// outdated and a non-merge commit on the PR is dated after it. GitHub marks
-/// every comment in a thread outdated together, so a follow-up comment needs
-/// a reply.
+/// answerers (see [_answering]), unless code answered it. Whether a human's
+/// reply leaves work is for the calling agent to judge, so a reply from
+/// anyone, including the human the agents work for, still waits. Resolved
+/// threads and threads with only bot comments are skipped.
 ///
-/// [user] is the human the agents work for. Their reply answers a thread that
-/// another reviewer started. A thread [user] started still waits for an
-/// answerer, because there [user] is the reviewer.
-///
-/// Threads with only bot comments are skipped.
-List<ThreadComment> unansweredThreads(
-  PrSnapshot pr,
-  Set<String> answerers, {
-  String? user,
-}) {
+/// Code answers a thread no answerer has replied to, when GitHub marks it
+/// outdated and a non-merge commit was authored after its last human comment
+/// but none between its first and last human comments. Until an answerer
+/// replies, every comment in the thread, from any reviewer, is part of one
+/// request. GitHub marks every comment in a thread outdated together, so a
+/// commit in between may have outdated the thread before the last comment
+/// asked for more. Any commit that changes the lines counts, even one made
+/// for another reason.
+List<ThreadComment> unansweredThreads(PrSnapshot pr, Set<String> answerers) {
   final answering = _answering(pr, answerers);
-  final lastCode = _lastCodeCommitTime(pr.commits);
+  final codeTimes = [
+    for (final c in pr.commits)
+      if (!c.isMerge) c.authoredAt,
+  ];
   final out = <ThreadComment>[];
   for (final thread in pr.threads) {
     if (thread.resolved) continue;
     final humans = [...thread.comments.where((c) => !c.isBot)];
     if (humans.isEmpty) continue;
-    final last = humans.last;
-    if (answering.contains(last.author.toLowerCase())) continue;
-    if (_userAnswered(humans, user)) continue;
-    final codeAfter = lastCode != null && lastCode.isAfter(last.createdAt);
-    if (humans.length == 1 && last.outdated && codeAfter) continue;
-    out.add(last);
+    if (answering.contains(humans.last.author.toLowerCase())) continue;
+    if (_answeredByCode(humans, answering, codeTimes)) continue;
+    out.add(humans.last);
   }
   return out;
 }
 
-/// Whether [user] wrote the last of [humans] in a thread someone else
-/// started.
-bool _userAnswered(List<ThreadComment> humans, String? user) {
-  if (user == null || user.isEmpty) return false;
-  final login = user.toLowerCase();
-  return humans.last.author.toLowerCase() == login &&
-      humans.first.author.toLowerCase() != login;
+/// Whether a code change answered the thread of [humans]. See
+/// [unansweredThreads].
+bool _answeredByCode(
+  List<ThreadComment> humans,
+  Set<String> answering,
+  List<DateTime> codeTimes,
+) {
+  final first = humans.first.createdAt;
+  final last = humans.last.createdAt;
+  if (!humans.last.outdated) return false;
+  if (humans.any((c) => answering.contains(c.author.toLowerCase()))) {
+    return false;
+  }
+  final between = codeTimes.any((t) => t.isAfter(first) && !t.isAfter(last));
+  return !between && codeTimes.any((t) => t.isAfter(last));
 }
 
 /// The human reviewers, other than the answerers, whose latest review
@@ -222,29 +248,36 @@ List<String> changesRequestedBy(PrSnapshot pr, Set<String> answerers) {
   ];
 }
 
-DateTime? _lastCodeCommitTime(List<PrCommit> commits) {
-  DateTime? last;
-  for (final c in commits) {
-    if (c.isMerge) continue;
-    if (last == null || c.committedAt.isAfter(last)) last = c.committedAt;
-  }
-  return last;
-}
-
 /// The result of `--ready` for one pull request.
 class ReadyVerdict {
-  const ReadyVerdict(this.spec, this.reasons);
+  const ReadyVerdict(this.spec, this.reasons, {this.waiting = const []});
 
   final PrSpec spec;
 
   /// Why the PR is not ready. Empty when it is ready.
   final List<String> reasons;
 
+  /// The last comment of each thread that waits for an answer.
+  final List<ThreadComment> waiting;
+
   bool get ready => reasons.isEmpty;
 
   /// `READY <pr>` or `NOT READY <pr>: <reasons>`.
   String get line =>
       ready ? 'READY $spec' : 'NOT READY $spec: ${reasons.join('; ')}';
+
+  /// [line], then one line per waiting thread with who spoke last and what
+  /// they said, then what the agent does about those threads.
+  String get report => [
+    line,
+    for (final c in waiting) '  - ${c.author} at ${c.url}: "${c.excerpt}"',
+    if (waiting.isNotEmpty) waitingAdvice,
+  ].join('\n');
+
+  /// Tells the agent how to answer a waiting thread.
+  static const String waitingAdvice =
+      '  Judge each thread: push the fix, or reply in the thread. If no work '
+      'remains, reply saying so.';
 }
 
 /// Decides whether [pr] is ready, given every review in the log.
@@ -253,24 +286,23 @@ ReadyVerdict judgeReadiness(
   PrSnapshot pr,
   List<ReviewedSha> log, {
   Set<String> answerers = const {},
-  String? user,
 }) {
   final reasons = <String>[];
   final reviewReason = _reviewReason(spec, pr, log);
   if (reviewReason != null) reasons.add(reviewReason);
-  final waiting = unansweredThreads(pr, answerers, user: user);
+  final waiting = unansweredThreads(pr, answerers);
   if (waiting.isNotEmpty) {
-    final noun = waiting.length == 1 ? 'thread' : 'threads';
+    final noun = waiting.length == 1 ? 'thread ends' : 'threads end';
     reasons.add(
-      '${waiting.length} human review $noun without a reply or code '
-      'change: ${_listSome([for (final c in waiting) c.url])}',
+      '${waiting.length} open review $noun with a human comment and no '
+      'agent reply or code change after it',
     );
   }
   final blockers = changesRequestedBy(pr, answerers);
   if (blockers.isNotEmpty) {
     reasons.add('changes requested by ${_listSome(blockers)}');
   }
-  return ReadyVerdict(spec, reasons);
+  return ReadyVerdict(spec, reasons, waiting: waiting);
 }
 
 String? _reviewReason(PrSpec spec, PrSnapshot pr, List<ReviewedSha> log) {
@@ -317,7 +349,6 @@ class ReadyChecker {
     PrSpec spec,
     List<ReviewedSha> log, {
     Set<String> answerers = const {},
-    String? user,
   }) async {
     final PrSnapshot pr;
     try {
@@ -325,7 +356,7 @@ class ReadyChecker {
     } on Object catch (e) {
       return ReadyVerdict(spec, ['fetch or parse failed: $e']);
     }
-    return judgeReadiness(spec, pr, log, answerers: answerers, user: user);
+    return judgeReadiness(spec, pr, log, answerers: answerers);
   }
 
   /// Reads the commits (REST) and review threads (GraphQL) of [spec].
@@ -377,7 +408,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
         nodes {
           isResolved
           comments(last: 100) {
-            nodes { author { login __typename } createdAt url outdated }
+            nodes { author { login __typename } body createdAt url outdated }
           }
         }
       }
@@ -394,9 +425,7 @@ List<PrCommit> parseCommitPages(Object? pages) => [
       PrCommit(
         sha: row['sha'] as String,
         parents: [for (final p in row['parents'] as List) p['sha'] as String],
-        committedAt: DateTime.parse(
-          row['commit']['committer']['date'] as String,
-        ),
+        authoredAt: DateTime.parse(row['commit']['author']['date'] as String),
       ),
 ];
 
@@ -448,6 +477,7 @@ ThreadComment _parseComment(Map c) {
     isBot: isBot,
     createdAt: DateTime.parse(c['createdAt'] as String),
     url: c['url'] as String? ?? '',
+    body: c['body'] as String? ?? '',
     outdated: c['outdated'] == true,
   );
 }

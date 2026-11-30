@@ -18,6 +18,7 @@ void main() {
           {'sha': 'e' * 40},
         ],
         'commit': {
+          'author': {'date': '2026-11-01T00:00:00Z'},
           'committer': {'date': '2026-11-01T00:00:00Z'},
         },
       },
@@ -104,9 +105,9 @@ void main() {
     expect(res.stdout, startsWith('NOT READY o/r#7'));
   });
 
-  /// Writes one unresolved thread on a PR by [author], with a comment from
-  /// each of [logins] in order.
-  void writeThread(String author, List<String> logins) {
+  /// Writes one unresolved thread on a PR by [author], with one comment for
+  /// each (login, body) pair of [comments], in order.
+  void writeThread(String author, List<(String, String)> comments) {
     File('${dir.path}/threads.json').writeAsStringSync(
       jsonEncode({
         'data': {
@@ -121,9 +122,10 @@ void main() {
                     'isResolved': false,
                     'comments': {
                       'nodes': [
-                        for (final login in logins)
+                        for (final (login, body) in comments)
                           {
                             'author': {'login': login, '__typename': 'User'},
+                            'body': body,
                             'createdAt': '2026-11-02T00:00:00Z',
                             'url': 'u-$login',
                           },
@@ -140,7 +142,10 @@ void main() {
   }
 
   test('--agent decides whose reply answers a thread', () async {
-    writeThread('reidbaker', ['matt561', 'helper-agent']);
+    writeThread('reidbaker', [
+      ('matt561', 'Rename this.'),
+      ('helper-agent', 'Done.'),
+    ]);
     final log = writeLog(head);
     final without = await run(['--pr', 'o/r#7', '--review-log', log]);
     expect(without.exitCode, 1, reason: '${without.stdout}');
@@ -156,25 +161,36 @@ void main() {
     expect(withAgent.exitCode, 0, reason: '${withAgent.stdout}');
   });
 
-  test(
-    '--user names whose reply answers a reviewer, reidbaker by default',
-    () async {
-      writeThread('agent', ['matt561', 'reidbaker']);
-      final log = writeLog(head);
-      final byDefault = await run(['--pr', 'o/r#7', '--review-log', log]);
-      expect(byDefault.exitCode, 0, reason: '${byDefault.stdout}');
-      final other = await run([
-        '--pr',
-        'o/r#7',
-        '--review-log',
-        log,
-        '--user',
-        'someone-else',
-      ]);
-      expect(other.exitCode, 1, reason: '${other.stdout}');
-      expect(other.stdout, contains('u-reidbaker'));
-    },
-  );
+  test('a reidbaker request waits for the agent and is quoted', () async {
+    writeThread('agent', [
+      ('matt561', 'Rename this.'),
+      ('reidbaker', '+1 please fix'),
+    ]);
+    final res = await run(['--pr', 'o/r#7', '--review-log', writeLog(head)]);
+    expect(res.exitCode, 1, reason: '${res.stdout}');
+    expect(res.stdout, contains('reidbaker at u-reidbaker: "+1 please fix"'));
+  });
+
+  test('a reidbaker settling reply still waits for the agent', () async {
+    writeThread('agent', [
+      ('matt561', 'Rename this?'),
+      ('reidbaker', 'Fine as is.'),
+    ]);
+    final res = await run(['--pr', 'o/r#7', '--review-log', writeLog(head)]);
+    expect(res.exitCode, 1, reason: '${res.stdout}');
+    expect(res.stdout, contains('reidbaker at u-reidbaker: "Fine as is."'));
+  });
+
+  test('an agent reply after reidbaker answers the thread', () async {
+    writeThread('agent', [
+      ('matt561', 'Rename this?'),
+      ('reidbaker', 'Fine as is.'),
+      ('agent', 'Keeping the name; no change needed.'),
+    ]);
+    final res = await run(['--pr', 'o/r#7', '--review-log', writeLog(head)]);
+    expect(res.exitCode, 0, reason: '${res.stdout}');
+    expect(res.stdout, 'READY o/r#7\n');
+  });
 
   test('exits 64 without --pr', () async {
     final res = await run([]);

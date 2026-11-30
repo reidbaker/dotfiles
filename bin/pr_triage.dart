@@ -78,8 +78,11 @@ ArgParser _buildParser() => ArgParser()
     help:
         'Print READY or NOT READY for each --pr. READY needs an '
         'adversarial-review log entry covering every non-merge commit, no '
-        'unanswered human inline review thread, and no human '
-        'CHANGES_REQUESTED review. Exits 1 if any PR is not ready.',
+        'open inline review thread whose last human comment has no agent '
+        'reply or code change after it, and no human CHANGES_REQUESTED '
+        'review. Each waiting thread is printed with who spoke last and an '
+        'excerpt: push the fix or reply in the thread, and if no work '
+        'remains, reply saying so. Exits 1 if any PR is not ready.',
   )
   ..addOption(
     'review-log',
@@ -91,13 +94,6 @@ ArgParser _buildParser() => ArgParser()
     help:
         '--threads, --ready: login whose reply marks a thread done '
         '(--ready: replaces the PR author).',
-  )
-  ..addOption(
-    'user',
-    defaultsTo: 'reidbaker',
-    help:
-        '--ready: the human the agents work for. Their reply answers a '
-        'thread another reviewer started.',
   )
   ..addOption('since', help: '--threads: ISO time or duration (e.g. 6h).')
   ..addOption(
@@ -247,13 +243,8 @@ Future<int> runReady(ArgResults opts, {ReadyChecker? checker}) async {
   final ready = checker ?? ReadyChecker();
   var allReady = true;
   for (final spec in specs) {
-    final verdict = await ready.check(
-      spec,
-      log,
-      answerers: answerers,
-      user: opts.option('user'),
-    );
-    stdout.writeln(verdict.line);
+    final verdict = await ready.check(spec, log, answerers: answerers);
+    stdout.writeln(verdict.report);
     allReady = allReady && verdict.ready;
   }
   return allReady ? 0 : 1;

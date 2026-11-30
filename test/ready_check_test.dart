@@ -18,7 +18,7 @@ final _t0 = DateTime.utc(2026, 11, 1);
 DateTime _at(int hours) => _t0.add(Duration(hours: hours));
 
 PrCommit _commit(String sha, List<String> parents, int hour) =>
-    PrCommit(sha: sha, parents: parents, committedAt: _at(hour));
+    PrCommit(sha: sha, parents: parents, authoredAt: _at(hour));
 
 /// base <- A <- B <- C, all on the PR.
 List<PrCommit> _linear() => [
@@ -32,11 +32,13 @@ ThreadComment _comment(
   int hour, {
   bool bot = false,
   bool outdated = false,
+  String body = '',
 }) => ThreadComment(
   author: author,
   isBot: bot,
   createdAt: _at(hour),
   url: 'https://github.com/o/r/pull/7#c-$author-$hour',
+  body: body,
   outdated: outdated,
 );
 
@@ -67,6 +69,7 @@ void main() {
   group('parseReviewLog', _parseReviewLogTests);
   group('unreviewedCommits', _unreviewedCommitsTests);
   group('isBotAccount', _isBotAccountTests);
+  group('ThreadComment.excerpt', _excerptTests);
   group('unansweredThreads', _unansweredThreadsTests);
   group('judgeReadiness', _judgeReadinessTests);
   group('ReadyChecker', _readyCheckerTests);
@@ -173,6 +176,27 @@ void _isBotAccountTests() {
   });
 }
 
+void _excerptTests() {
+  String excerpt(String body) => _comment('matt561', 5, body: body).excerpt;
+
+  test('joins lines and drops quotes the comment replies to', () {
+    expect(
+      excerpt('> Could you rename this?\n\n+1, please\n  rename it.'),
+      '+1, please rename it.',
+    );
+  });
+
+  test('keeps the quote when the comment is only a quote', () {
+    expect(excerpt('> Rename this.'), '> Rename this.');
+  });
+
+  test('shortens a long comment to 100 characters', () {
+    final shortened = excerpt('word ' * 40);
+    expect(shortened, hasLength(100));
+    expect(shortened, endsWith('…'));
+  });
+}
+
 void _unansweredThreadsTests() {
   ReviewThread thread(List<ThreadComment> comments, {bool resolved = false}) =>
       ReviewThread(resolved: resolved, comments: comments);
@@ -232,7 +256,7 @@ void _unansweredThreadsTests() {
   });
 
   test('a later commit that left the lines alone does not answer it', () {
-    // A rebase re-dates every commit, so dates alone prove nothing.
+    // The commit may have changed other lines, so dates alone prove nothing.
     final pr = _pr(
       threads: [
         thread([_comment('matt561', 1)]),
@@ -254,6 +278,63 @@ void _unansweredThreadsTests() {
     );
     expect(unansweredThreads(pr, const {}).single.createdAt, _at(1));
   });
+
+  test('a follow-up after an answerer reply needs a reply, not a commit', () {
+    // No commit falls between the comments, so only the answerer's reply
+    // keeps the later commit from answering the follow-up.
+    final pr = _pr(
+      commits: [
+        _commit(_a, [_base], 0),
+        _commit(_b, [_a], 8),
+      ],
+      threads: [
+        thread([
+          _comment('matt561', 5, outdated: true),
+          _comment('agent', 6, outdated: true),
+          _comment('matt561', 7, outdated: true),
+        ]),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}).single.createdAt, _at(7));
+  });
+
+  test('a code change after a second reviewer agrees answers it', () {
+    final pr = _pr(
+      commits: [
+        _commit(_a, [_base], 0),
+        _commit(_b, [_a], 8),
+      ],
+      threads: [
+        thread([
+          _comment('matt561', 5, outdated: true),
+          _comment('reidbaker', 6, outdated: true, body: '+1 please fix'),
+        ]),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}), isEmpty);
+  });
+
+  test(
+    'a code change before the second reviewer agrees does not answer it',
+    () {
+      // The thread may have gone outdated before the second comment asked for
+      // more.
+      final pr = _pr(
+        commits: [
+          _commit(_a, [_base], 0),
+          _commit(_b, [_a], 5),
+          _commit(_c, [_b], 8),
+        ],
+        threads: [
+          thread([
+            _comment('matt561', 4, outdated: true),
+            _comment('reidbaker', 6, outdated: true, body: '+1 please fix'),
+          ]),
+        ],
+      );
+      expect(unansweredThreads(pr, const {}), hasLength(1));
+    },
+  );
 
   test('an outdated comment with no later commit waits', () {
     final pr = _pr(
@@ -300,43 +381,32 @@ void _unansweredThreadsTests() {
     expect(unansweredThreads(pr, const {}).single.author, 'matt561');
   });
 
-  test("the user's reply answers another reviewer's thread", () {
-    final pr = _pr(
-      threads: [
-        thread([_comment('matt561', 5), _comment('ReidBaker', 6)]),
-      ],
-    );
-    expect(unansweredThreads(pr, const {}, user: 'reidbaker'), isEmpty);
-    expect(unansweredThreads(pr, const {}), hasLength(1));
+  test("a reviewer's reply waits for the agent, whatever it says", () {
+    // Whether a reply leaves work is for the agent to judge.
+    for (final body in ['+1 please fix', 'Fine as is.']) {
+      final pr = _pr(
+        threads: [
+          thread([
+            _comment('matt561', 5),
+            _comment('reidbaker', 6, body: body),
+          ]),
+        ],
+      );
+      expect(unansweredThreads(pr, const {}).single.body, body, reason: body);
+    }
   });
 
-  test("the user's reply does not answer the user's own thread", () {
-    final pr = _pr(
-      threads: [
-        thread([_comment('reidbaker', 5)]),
-        thread([
-          _comment('reidbaker', 5),
-          _comment('matt561', 6),
-          _comment('reidbaker', 7),
-        ]),
-      ],
-    );
-    final waiting = unansweredThreads(pr, const {}, user: 'reidbaker');
-    expect(waiting.map((c) => c.createdAt), [_at(5), _at(7)]);
-  });
-
-  test('a reviewer reply after the user waits again', () {
+  test('an agent reply after the reviewer reply answers it', () {
     final pr = _pr(
       threads: [
         thread([
           _comment('matt561', 5),
-          _comment('reidbaker', 6),
-          _comment('matt561', 7),
+          _comment('reidbaker', 6, body: 'Fine as is.'),
+          _comment('agent', 7, body: 'Keeping it; no change needed.'),
         ]),
       ],
     );
-    final waiting = unansweredThreads(pr, const {}, user: 'reidbaker');
-    expect(waiting.single.createdAt, _at(7));
+    expect(unansweredThreads(pr, const {}), isEmpty);
   });
 
   test('resolved threads and bot-only threads are skipped', () {
@@ -385,7 +455,7 @@ void _judgeReadinessTests() {
     );
   });
 
-  test('names the waiting threads and joins reasons', () {
+  test('counts the waiting threads and joins reasons', () {
     final pr = _pr(
       threads: [
         ReviewThread(resolved: false, comments: [_comment('matt561', 5)]),
@@ -395,9 +465,42 @@ void _judgeReadinessTests() {
     expect(
       verdict.line,
       'NOT READY o/r#7: commits no adversarial-review entry covers: '
-      'bbbbbbbbbb, cccccccccc; 1 human review thread without a reply or '
-      'code change: https://github.com/o/r/pull/7#c-matt561-5',
+      'bbbbbbbbbb, cccccccccc; 1 open review thread ends with a human '
+      'comment and no agent reply or code change after it',
     );
+  });
+
+  test('the report quotes who spoke last in each waiting thread', () {
+    final pr = _pr(
+      threads: [
+        ReviewThread(
+          resolved: false,
+          comments: [
+            _comment('matt561', 5, body: 'Rename this.'),
+            _comment('reidbaker', 6, body: '+1 please fix'),
+          ],
+        ),
+      ],
+    );
+    final report = judgeReadiness(_spec, pr, log([_c])).report;
+    expect(report.split('\n'), [
+      startsWith('NOT READY o/r#7: 1 open review thread'),
+      '  - reidbaker at https://github.com/o/r/pull/7#c-reidbaker-6: '
+          '"+1 please fix"',
+      ReadyVerdict.waitingAdvice,
+    ]);
+  });
+
+  test('the report of a READY PR is its line', () {
+    final pr = _pr(
+      threads: [
+        ReviewThread(
+          resolved: true,
+          comments: [_comment('reidbaker', 6, body: '+1 please fix')],
+        ),
+      ],
+    );
+    expect(judgeReadiness(_spec, pr, log([_c])).report, 'READY o/r#7');
   });
 
   test('NOT READY when a human reviewer requests changes', () {
@@ -461,15 +564,47 @@ void _judgeReadinessTests() {
 }
 
 void _readyCheckerTests() {
-  Map<String, Object?> restCommit(String sha, List<String> parents, int h) => {
+  /// A REST commit row authored at hour [h] and committed at hour
+  /// [committed], or [h] when not given.
+  Map<String, Object?> restCommit(
+    String sha,
+    List<String> parents,
+    int h, {
+    int? committed,
+  }) => {
     'sha': sha,
     'parents': [
       for (final p in parents) {'sha': p},
     ],
     'commit': {
-      'committer': {'date': _at(h).toIso8601String()},
+      'author': {'date': _at(h).toIso8601String()},
+      'committer': {'date': _at(committed ?? h).toIso8601String()},
     },
   };
+
+  test('a rebased commit does not answer a follow-up made after it', () {
+    // A rebase at hour 9 moves the committer date but keeps the author
+    // date, hour 5, between the reviewer's comments.
+    final commits = parseCommitPages([
+      [
+        restCommit(_a, [_base], 0),
+        restCommit(_b, [_a], 5, committed: 9),
+      ],
+    ]);
+    final pr = _pr(
+      commits: commits,
+      threads: [
+        ReviewThread(
+          resolved: false,
+          comments: [
+            _comment('matt561', 4, outdated: true),
+            _comment('matt561', 6, outdated: true),
+          ],
+        ),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}).single.createdAt, _at(6));
+  });
 
   Map<String, Object?> threadPage(
     List<Map<String, Object?>> nodes, {
@@ -505,6 +640,7 @@ void _readyCheckerTests() {
           'author': {'login': login, '__typename': type},
           'createdAt': _at(h).toIso8601String(),
           'url': 'u-$login',
+          'body': 'from $login',
           'outdated': type == 'Bot',
         },
       ],
@@ -541,6 +677,7 @@ void _readyCheckerTests() {
     expect(pr.commits.first.parents, [_base]);
     expect(pr.threads, hasLength(2));
     expect(pr.threads.first.comments.single.outdated, isFalse);
+    expect(pr.threads.first.comments.single.body, 'from matt561');
     expect(pr.threads.last.comments.single.isBot, isTrue);
     expect(pr.threads.last.comments.single.outdated, isTrue);
     expect(pr.opinionatedReviews.single.author, 'matt561');
@@ -549,8 +686,8 @@ void _readyCheckerTests() {
     expect(calls, hasLength(3));
 
     final verdict = judgeReadiness(_spec, pr, [ReviewedSha('o/r', _c)]);
-    expect(verdict.line, contains('1 human review thread'));
-    expect(verdict.line, contains('u-matt561'));
+    expect(verdict.line, contains('1 open review thread'));
+    expect(verdict.report, contains('matt561 at u-matt561: "from matt561"'));
     expect(verdict.line, contains('changes requested by matt561'));
   });
 
