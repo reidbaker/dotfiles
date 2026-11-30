@@ -271,10 +271,13 @@ any PR is not ready. `READY` needs all three:
    for that repo in `~/.agents/review-log.jsonl` (an entry covers its
    `reviewed_sha` and every ancestor; short SHAs match as prefixes).
 2. No unresolved inline review thread whose last human comment is from a
-   reviewer. A commit dated after that comment counts as the answer only when
-   GitHub marks the thread outdated, no answerer has replied in it, and no
-   non-merge commit falls between its first and last human comments. Once an
-   answerer has replied, a follow-up needs an answerer's reply.
+   reviewer. A commit authored after that comment counts as the answer only
+   when GitHub marks the thread outdated, no answerer has replied in it, and no
+   non-merge commit was authored between its first and last human comments.
+   Until an answerer replies, comments from several reviewers form one request,
+   so one push can answer them all. Any commit that changes the lines counts,
+   even an unrelated one. Once an answerer has replied, a follow-up needs an
+   answerer's reply. Author dates are used because a rebase keeps them.
 3. No human reviewer's latest approval or change request is `CHANGES_REQUESTED`
    (a later plain comment does not clear it).
 

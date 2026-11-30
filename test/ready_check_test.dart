@@ -19,7 +19,7 @@ final _t0 = DateTime.utc(2026, 11, 1);
 DateTime _at(int hours) => _t0.add(Duration(hours: hours));
 
 PrCommit _commit(String sha, List<String> parents, int hour) =>
-    PrCommit(sha: sha, parents: parents, committedAt: _at(hour));
+    PrCommit(sha: sha, parents: parents, authoredAt: _at(hour));
 
 /// base <- A <- B <- C, all on the PR.
 List<PrCommit> _linear() => [
@@ -236,7 +236,7 @@ void _unansweredThreadsTests() {
   });
 
   test('a later commit that left the lines alone does not answer it', () {
-    // A rebase re-dates every commit, so dates alone prove nothing.
+    // The commit may have changed other lines, so dates alone prove nothing.
     final pr = _pr(
       threads: [
         thread([_comment('matt561', 1)]),
@@ -257,6 +257,41 @@ void _unansweredThreadsTests() {
       ],
     );
     expect(unansweredThreads(pr, const {}).single.createdAt, _at(1));
+  });
+
+  test('a follow-up after an answerer reply needs a reply, not a commit', () {
+    // No commit falls between the comments, so only the answerer's reply
+    // keeps the later commit from answering the follow-up.
+    final pr = _pr(
+      commits: [
+        _commit(_a, [_base], 0),
+        _commit(_b, [_a], 8),
+      ],
+      threads: [
+        thread([
+          _comment('matt561', 5, outdated: true),
+          _comment('agent', 6, outdated: true),
+          _comment('matt561', 7, outdated: true),
+        ]),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}).single.createdAt, _at(7));
+  });
+
+  test('a code change after two reviewers agree answers it', () {
+    final pr = _pr(
+      commits: [
+        _commit(_a, [_base], 0),
+        _commit(_b, [_a], 8),
+      ],
+      threads: [
+        thread([
+          _comment('matt561', 5, outdated: true),
+          _comment('gmackall', 6, outdated: true),
+        ]),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}), isEmpty);
   });
 
   test('an outdated comment with no later commit waits', () {
@@ -575,15 +610,47 @@ void _judgeReadinessTests() {
 }
 
 void _readyCheckerTests() {
-  Map<String, Object?> restCommit(String sha, List<String> parents, int h) => {
+  /// A REST commit row authored at hour [h] and committed at hour
+  /// [committed], or [h] when not given.
+  Map<String, Object?> restCommit(
+    String sha,
+    List<String> parents,
+    int h, {
+    int? committed,
+  }) => {
     'sha': sha,
     'parents': [
       for (final p in parents) {'sha': p},
     ],
     'commit': {
-      'committer': {'date': _at(h).toIso8601String()},
+      'author': {'date': _at(h).toIso8601String()},
+      'committer': {'date': _at(committed ?? h).toIso8601String()},
     },
   };
+
+  test('a rebased commit does not answer a follow-up made after it', () {
+    // A rebase at hour 9 moves the committer date but keeps the author
+    // date, hour 5, between the reviewer's comments.
+    final commits = parseCommitPages([
+      [
+        restCommit(_a, [_base], 0),
+        restCommit(_b, [_a], 5, committed: 9),
+      ],
+    ]);
+    final pr = _pr(
+      commits: commits,
+      threads: [
+        ReviewThread(
+          resolved: false,
+          comments: [
+            _comment('matt561', 4, outdated: true),
+            _comment('matt561', 6, outdated: true),
+          ],
+        ),
+      ],
+    );
+    expect(unansweredThreads(pr, const {}).single.createdAt, _at(6));
+  });
 
   Map<String, Object?> threadPage(
     List<Map<String, Object?>> nodes, {

@@ -54,12 +54,15 @@ class PrCommit {
   const PrCommit({
     required this.sha,
     required this.parents,
-    required this.committedAt,
+    required this.authoredAt,
   });
 
   final String sha;
   final List<String> parents;
-  final DateTime committedAt;
+
+  /// The git author date. A rebase or amend keeps it, unlike the committer
+  /// date, so a rebased commit does not look newer than it is.
+  final DateTime authoredAt;
 
   /// A merge commit brings in another branch, usually the base branch. It is
   /// not counted as code that needs review. This also skips conflict fixes
@@ -182,10 +185,13 @@ Set<String> _answering(PrSnapshot pr, Set<String> answerers) => {
 /// there [user] is the reviewer.
 ///
 /// Code answers a thread no answerer has replied to, when GitHub marks it
-/// outdated and a non-merge commit is dated after its last human comment but
-/// none between its first and last human comments. GitHub marks every
-/// comment in a thread outdated together, so a commit in between may have
-/// outdated the thread before the last comment asked for more.
+/// outdated and a non-merge commit was authored after its last human comment
+/// but none between its first and last human comments. Until an answerer
+/// replies, every comment in the thread, from any reviewer, is part of one
+/// request. GitHub marks every comment in a thread outdated together, so a
+/// commit in between may have outdated the thread before the last comment
+/// asked for more. Any commit that changes the lines counts, even one made
+/// for another reason.
 ///
 /// Threads with only bot comments are skipped.
 List<ThreadComment> unansweredThreads(
@@ -196,7 +202,7 @@ List<ThreadComment> unansweredThreads(
   final answering = _answering(pr, answerers);
   final codeTimes = [
     for (final c in pr.commits)
-      if (!c.isMerge) c.committedAt,
+      if (!c.isMerge) c.authoredAt,
   ];
   final out = <ThreadComment>[];
   for (final thread in pr.threads) {
@@ -415,9 +421,7 @@ List<PrCommit> parseCommitPages(Object? pages) => [
       PrCommit(
         sha: row['sha'] as String,
         parents: [for (final p in row['parents'] as List) p['sha'] as String],
-        committedAt: DateTime.parse(
-          row['commit']['committer']['date'] as String,
-        ),
+        authoredAt: DateTime.parse(row['commit']['author']['date'] as String),
       ),
 ];
 

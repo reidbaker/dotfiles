@@ -18,7 +18,7 @@ void main() {
           {'sha': 'e' * 40},
         ],
         'commit': {
-          'committer': {'date': '2026-11-01T00:00:00Z'},
+          'author': {'date': '2026-11-01T00:00:00Z'},
         },
       },
     ],
