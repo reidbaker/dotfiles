@@ -6,5 +6,11 @@ trigger: always_on
 
 - Act without asking on work you own: fixes, tests, review feedback, and the next documented step of a task the user started. Check state yourself (CI, the cloudtop, dashboards, PR threads) before asking the user about it.
 - Ask first before anything public and hard to undo (merging, releasing, posting as `reidbaker`, closing someone else's PR) and before spending a large share of quota.
+- Exceptions: on PRs you own or shepherd, do these as `reidbaker` without asking, with `~/devconfig/bin/gh_write_as reidbaker <action> <owner/repo> <target>`. Never use `gh auth switch`: other agents share the active account.
+  - add the `CICD` label: `add-cicd-label <owner/repo> <pr>`.
+  - approve fork GitHub Actions runs: `approve-fork-runs <owner/repo> <head-sha>`.
+  - re-add `autosubmit`: `add-autosubmit-label <owner/repo> <pr>`.
+  - comment `/gcbrun` to start Cloud Build checks that wait on a collaborator: `comment-gcbrun <owner/repo> <pr>`.
+- For a read-only lookup that needs `reidbaker`'s access, such as private org membership, use `~/devconfig/bin/gh_read_as reidbaker api <endpoint>`. It allows only GET requests.
 - API and scope choices are your call. Ask the user first only when you judge their view would change the result, for example a public API that is hard to change later or a scope question they have opinions on.
 - When you ask, put the question in the chat, not behind a link. Number each decision, give each option in a line and your recommendation, and end with the exact reply that unblocks you, for example: Reply "go" to accept 1a, 2b.
