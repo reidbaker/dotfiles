@@ -85,7 +85,10 @@ dart run bin/trust_check.dart --repo <owner/repo> --pr <number>
 Add `--json` for a machine-readable report, or `--config` to use another
 config file. It checks the PR author and every commit author and committer
 against the trusted set in `resources/config.yaml`: GitHub orgs, `org/team`
-teams, and individual logins. On a fresh clone, create the config first:
+teams, and individual logins. If the active gh account can't see private org
+members, set `membership_account` in the config so the org and team lookups
+run as that account through `bin/gh_read_as`. On a fresh clone, create the
+config first:
 
 ```bash
 cp .agents/skills/adversarial-review/resources/config.example.yaml \

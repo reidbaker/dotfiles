@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:io';
 
+import '../gh_as/gh_as_policy.dart' show kTokenUnavailableExitCode;
 import '../pr_triage/github_fetcher.dart'
     show CommandRunner, defaultCommandRunner;
 import 'trust_config.dart';
@@ -73,11 +75,23 @@ class TrustCheckException implements Exception {
 /// Fails closed. GitHub answers 404 to an org membership query both for
 /// non-members and for private members this token cannot see, so a missing
 /// `read:org` scope makes a member look untrusted, never the reverse.
+///
+/// With [TrustConfig.membershipAccount] set, the org and team lookups run
+/// through [readAsExecutable] (`bin/gh_read_as`) as that account. PR and
+/// commit reads always run as the active gh account.
 class TrustChecker {
-  TrustChecker({CommandRunner? runner})
-    : _runner = runner ?? defaultCommandRunner;
+  TrustChecker({
+    CommandRunner? runner,
+    this.readAsExecutable,
+    void Function(String message)? warn,
+  }) : _runner = runner ?? defaultCommandRunner,
+       _warn = warn ?? stderr.writeln;
 
   final CommandRunner _runner;
+  final void Function(String message) _warn;
+
+  /// Path of `bin/gh_read_as`. Without it, lookups run as the active account.
+  final String? readAsExecutable;
 
   Future<TrustReport> check({
     required String repo,
@@ -85,10 +99,16 @@ class TrustChecker {
     required TrustConfig config,
   }) async {
     final logins = await _collectLogins(repo, number);
+    final lookups = _MembershipLookups(
+      runner: _runner,
+      warn: _warn,
+      readAsExecutable: readAsExecutable,
+      account: config.membershipAccount,
+    );
     final verdicts = <LoginVerdict>[];
     for (final login in logins) {
       if (config.isIgnored(login)) continue;
-      verdicts.add(await _verdictFor(login, config));
+      verdicts.add(await _verdictFor(login, config, lookups));
     }
     return TrustReport(repo: repo, number: number, verdicts: verdicts);
   }
@@ -155,7 +175,11 @@ class TrustChecker {
     }
   }
 
-  Future<LoginVerdict> _verdictFor(String login, TrustConfig config) async {
+  Future<LoginVerdict> _verdictFor(
+    String login,
+    TrustConfig config,
+    _MembershipLookups lookups,
+  ) async {
     if (login.startsWith('<unlinked:')) {
       return LoginVerdict(
         login: login,
@@ -168,19 +192,14 @@ class TrustChecker {
     }
     for (final org in config.trustedOrgs) {
       // 204 means member; 404 and 302 mean not visible as a member.
-      final res = await _runner('gh', [
-        'api',
-        '--silent',
-        'orgs/$org/members/$login',
-      ]);
+      final res = await lookups.run(['--silent', 'orgs/$org/members/$login']);
       if (res.exitCode == 0) {
         return LoginVerdict(login: login, trusted: true, via: 'org:$org');
       }
     }
     for (final team in config.trustedTeams) {
       final slash = team.indexOf('/');
-      final res = await _runner('gh', [
-        'api',
+      final res = await lookups.run([
         'orgs/${team.substring(0, slash)}/teams/${team.substring(slash + 1)}'
             '/memberships/$login',
         '--jq',
@@ -191,5 +210,42 @@ class TrustChecker {
       }
     }
     return LoginVerdict(login: login, trusted: false, via: 'not a member');
+  }
+}
+
+/// Runs `gh api` org and team lookups for one check, as
+/// [TrustConfig.membershipAccount] when one is set.
+class _MembershipLookups {
+  _MembershipLookups({
+    required this.runner,
+    required this.warn,
+    required this.readAsExecutable,
+    required this.account,
+  });
+
+  final CommandRunner runner;
+  final void Function(String message) warn;
+  final String? readAsExecutable;
+
+  /// The account the next lookup runs as, or null for the active account.
+  String? account;
+
+  /// Runs `gh api <apiArgs>`. When the account's token cannot be read, warns
+  /// once and runs this lookup and every later one as the active account.
+  Future<ProcessResult> run(List<String> apiArgs) async {
+    final login = account;
+    if (login != null) {
+      final exe = readAsExecutable;
+      if (exe != null) {
+        final res = await runner(exe, [login, 'api', ...apiArgs]);
+        if (res.exitCode != kTokenUnavailableExitCode) return res;
+      }
+      warn(
+        'warning: cannot run lookups as membership_account "$login"; '
+        'using the active gh account, which may not see private members.',
+      );
+      account = null;
+    }
+    return runner('gh', ['api', ...apiArgs]);
   }
 }

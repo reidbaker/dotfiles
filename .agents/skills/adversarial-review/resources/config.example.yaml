@@ -11,8 +11,9 @@
 # route.
 
 # Members of these GitHub organizations are trusted. Org membership that is
-# private is only visible with a token that has the read:org scope. Without
-# it, private members show up as untrusted (the check fails closed).
+# private is only visible to an org member whose token has the read:org scope.
+# Otherwise private members show up as untrusted (the check fails closed); see
+# membership_account below.
 trusted_orgs:
   - flutter
   - dart-lang
@@ -28,3 +29,10 @@ trusted_users: []
 # merges; the real author of those commits is still checked.
 ignored_logins:
   - web-flow
+
+# The logged-in gh account that runs the org and team lookups, through
+# bin/gh_read_as, without changing the active account. Set it when the active
+# account is not an org member and so cannot see private members. If that
+# account's token cannot be read, the check warns and uses the active account.
+# Leave it out to run every lookup as the active account.
+# membership_account: reidbaker

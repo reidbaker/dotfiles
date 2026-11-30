@@ -72,11 +72,8 @@ Future<void> main(List<String> args) async {
 
   final TrustReport report;
   try {
-    report = await TrustChecker().check(
-      repo: repo,
-      number: number,
-      config: config,
-    );
+    report = await TrustChecker(readAsExecutable: _readAsExecutable())
+        .check(repo: repo, number: number, config: config);
   } on Object catch (e) {
     stderr.writeln('error: $e (treat this change as untrusted)');
     exitCode = _exitError;
@@ -94,6 +91,10 @@ Future<void> main(List<String> args) async {
   }
   exitCode = report.allTrusted ? _exitTrusted : _exitUntrusted;
 }
+
+/// `bin/gh_read_as`, next to this script.
+String _readAsExecutable() =>
+    p.join(p.dirname(Platform.script.toFilePath()), 'gh_read_as');
 
 TrustConfig _loadConfig(String? explicit) {
   const fs = LocalFileSystem();
