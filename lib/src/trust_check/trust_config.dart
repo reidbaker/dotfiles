@@ -1,5 +1,7 @@
 import 'package:yaml/yaml.dart';
 
+import '../github_names.dart';
+
 /// Who counts as trusted when deciding whether a review may run a change's
 /// code without a security pass first.
 ///
@@ -12,6 +14,7 @@ class TrustConfig {
     this.trustedTeams = kDefaultTrustedTeams,
     this.trustedUsers = const [],
     this.ignoredLogins = kDefaultIgnoredLogins,
+    this.membershipAccount,
   });
 
   /// Parses configuration from a YAML string.
@@ -38,6 +41,7 @@ class TrustConfig {
       trustedTeams: teams,
       trustedUsers: _list(doc, 'trusted_users') ?? const [],
       ignoredLogins: _list(doc, 'ignored_logins') ?? kDefaultIgnoredLogins,
+      membershipAccount: _login(doc, 'membership_account'),
     );
   }
 
@@ -62,6 +66,12 @@ class TrustConfig {
   /// Logins skipped entirely, such as GitHub's `web-flow` committer.
   final List<String> ignoredLogins;
 
+  /// The gh account that runs the org and team lookups through
+  /// `bin/gh_read_as`, or null to run them as the active gh account.
+  ///
+  /// Set this when the active account cannot see private org members.
+  final String? membershipAccount;
+
   bool isTrustedUser(String login) =>
       trustedUsers.any((u) => u.toLowerCase() == login.toLowerCase());
 
@@ -73,7 +83,18 @@ class TrustConfig {
     'trusted_teams': trustedTeams,
     'trusted_users': trustedUsers,
     'ignored_logins': ignoredLogins,
+    'membership_account': membershipAccount,
   };
+
+  static String? _login(YamlMap map, String key) {
+    final value = map[key];
+    if (value == null) return null;
+    final login = value is String ? value.trim() : '';
+    if (!isGitHubLogin(login)) {
+      throw FormatException('"$key" must be a GitHub login, got "$value"');
+    }
+    return login;
+  }
 
   static List<String>? _list(YamlMap map, String key) {
     if (!map.containsKey(key)) return null;

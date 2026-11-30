@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Runs one read-only `gh api` GET request as another logged-in gh account,
+# without changing the active account.
+#
+# Usage: gh_read_as <login> api <endpoint> [flags]
+#
+# The allowed flags are listed in lib/src/gh_as/gh_as_policy.dart, and a
+# refused flag is named on stderr. --jq is refused; pipe the output to jq
+# instead. See bin/gh_as.
+exec "$(dirname "${BASH_SOURCE[0]}")/gh_as" read "$@"

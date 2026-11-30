@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Runs one approved write action as another logged-in gh account, without
+# changing the active account.
+#
+# Usage: gh_write_as <login> <action> <owner/repo> <target>
+#   add-cicd-label       <owner/repo> <PR number>
+#   add-autosubmit-label <owner/repo> <PR number>
+#   comment-gcbrun       <owner/repo> <PR number>
+#   approve-fork-runs    <owner/repo> <head SHA>
+#
+# Anything else is refused. See bin/gh_as.
+exec "$(dirname "${BASH_SOURCE[0]}")/gh_as" write "$@"

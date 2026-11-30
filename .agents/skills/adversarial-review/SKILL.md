@@ -32,6 +32,9 @@ Every claim carries an evidence tier. State the tier in the finding.
 - **Deduction** - a step-by-step logic, control-flow, or state trace through
   code read this session. Acceptable for Blocker or Major when each step cites
   exact file and line numbers.
+- **Proxy** - you ran something, but not the behavior you claim. Treat it as
+  Speculation for the unverified behavior: run the behavior itself or downgrade
+  the finding.
 - **Speculation** - reasoning over incomplete information, unmeasured
   performance claims, or hunches. Acceptable for Question or Minor only.
 - **Recalled** - you remember it being this way. Never acceptable.
@@ -82,7 +85,10 @@ dart run bin/trust_check.dart --repo <owner/repo> --pr <number>
 Add `--json` for a machine-readable report, or `--config` to use another
 config file. It checks the PR author and every commit author and committer
 against the trusted set in `resources/config.yaml`: GitHub orgs, `org/team`
-teams, and individual logins. On a fresh clone, create the config first:
+teams, and individual logins. If the active gh account can't see private org
+members, set `membership_account` in the config so the org and team lookups
+run as that account through `bin/gh_read_as`. On a fresh clone, create the
+config first:
 
 ```bash
 cp .agents/skills/adversarial-review/resources/config.example.yaml \
@@ -138,6 +144,8 @@ falsify:
 - A consolidation or refactor silently drops an instruction, CLI flag, or
   example, or shifts a modal verb (`ask`/`propose` to `write`/`push`), without
   a 1-to-1 destination.
+- A fix that rewords an error, comment, or doc about a bad outcome still leaves
+  a code path that produces that outcome.
 
 Not a hypothesis: "the error handling could be better." Nothing falsifies that,
 so investigating it produces opinion, not findings.
@@ -171,6 +179,8 @@ Questions to resolve:
 5. Does the severity match the evidence tier I can actually supply?
 6. If the author asks for proof, do I have a concrete reproduction or
    line-by-line trace to show?
+7. Did I observe the behavior I claim, or only inspect a related output? Run
+   the command that exercises the behavior itself, or downgrade to Proxy.
 
 Generic falsification techniques:
 
