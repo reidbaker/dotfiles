@@ -260,28 +260,39 @@ Do not call the round done until a run exits 0.
 ## Readiness check (`--ready`)
 
 ```bash
-(cd ~/devconfig && dart run bin/pr_triage.dart --ready --pr <owner/repo#N>[,<owner/repo#N>] \
-  [--agent <login>] [--user <login>] [--ignore-author <login>] [--review-log <path>])
+(cd ~/devconfig && dart run bin/pr_triage.dart --ready --agent <login> \
+  --pr <owner/repo#N>[,<owner/repo#N>] [--ignore-author <login>] [--review-log <path>])
 ```
 
-Prints one line per PR, `READY <pr>` or `NOT READY <pr>: <reasons>`; exits 1 if
-any PR is not ready. `READY` needs all three:
+`--agent` is required. Answerers are `--agent` and the `--ignore-author`
+logins. Prints `READY <pr>` or `NOT READY <pr>: <reasons>` for each PR; exits 1
+if any PR is not ready. `READY` needs all three:
 
 1. Every non-merge commit on the PR is covered by an `adversarial-review` entry
    for that repo in `~/.agents/review-log.jsonl` (an entry covers its
    `reviewed_sha` and every ancestor; short SHAs match as prefixes).
-2. No unresolved inline review thread whose last human comment is from a
-   reviewer. A commit dated after the comment counts as the answer only when
-   the thread has a single human comment and GitHub marks it outdated; any
-   follow-up comment needs an answerer's reply.
+2. No open inline review thread whose last human comment is not from an
+   answerer. Only an answerer's reply or resolving the thread settles it. A
+   push alone answers nothing, and neither does a reply from the user.
+   `--ready` does not judge whether a comment such as "+1 please fix" or "fine
+   as is" leaves work.
 3. No human reviewer's latest approval or change request is `CHANGES_REQUESTED`
    (a later plain comment does not clear it).
 
-Answerers are the PR author, or the `--agent`/`--ignore-author` logins when
-given. A reply from `--user <login>` (default `reidbaker`) also answers a thread
-another reviewer started; a thread `--user` started still waits for an answerer.
-`--threads` still lists threads `--ready` counts as answered by `--user` (unless
-in `--ignore-author`) or by code (reply to those anyway). Not checked: PR-level
-comments, review bodies without `CHANGES_REQUESTED`, and conflict fixes inside
-merge commits (review those by hand). PRs with 250+ commits are `NOT READY`
-because GitHub lists only 250.
+Under the `NOT READY` line, each waiting thread is printed with who spoke last,
+the URL, and an excerpt, then one line on how to answer it:
+
+```text
+NOT READY <owner/repo#N>: 1 open review thread ends with a comment from someone other than the answerers
+  - reidbaker at <thread URL>: "+1 please fix"
+  <how to answer>
+```
+
+How to answer: judge each thread and push any fix it needs. Then, when the user
+you work for spoke last, reply in the thread with the fix SHA, or say that no
+change is needed. When another human spoke last, draft the reply for the user
+to post; that thread waits until it is resolved.
+
+Not checked: PR-level comments, review bodies without `CHANGES_REQUESTED`, and
+conflict fixes inside merge commits (review those by hand). PRs with 250+
+commits are `NOT READY` because GitHub lists only 250.

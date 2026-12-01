@@ -76,10 +76,12 @@ ArgParser _buildParser() => ArgParser()
     'ready',
     negatable: false,
     help:
-        'Print READY or NOT READY for each --pr. READY needs an '
-        'adversarial-review log entry covering every non-merge commit, no '
-        'unanswered human inline review thread, and no human '
-        'CHANGES_REQUESTED review. Exits 1 if any PR is not ready.',
+        'Print READY or NOT READY for each --pr (needs --agent). READY needs '
+        'an adversarial-review log entry covering every non-merge commit, no '
+        'open inline review thread whose last human comment is not from '
+        '--agent or --ignore-author, and no human CHANGES_REQUESTED review. '
+        'Each waiting thread is printed with who spoke last, an excerpt, and '
+        'how to answer it. Exits 1 if any PR is not ready.',
   )
   ..addOption(
     'review-log',
@@ -90,14 +92,7 @@ ArgParser _buildParser() => ArgParser()
     'agent',
     help:
         '--threads, --ready: login whose reply marks a thread done '
-        '(--ready: replaces the PR author).',
-  )
-  ..addOption(
-    'user',
-    defaultsTo: 'reidbaker',
-    help:
-        '--ready: the human the agents work for. Their reply answers a '
-        'thread another reviewer started.',
+        '(required for --ready).',
   )
   ..addOption('since', help: '--threads: ISO time or duration (e.g. 6h).')
   ..addOption(
@@ -228,6 +223,11 @@ Future<int> runReady(ArgResults opts, {ReadyChecker? checker}) async {
     stderr.writeln('--ready requires --pr owner/repo#N.');
     return 64;
   }
+  final agent = opts.option('agent');
+  if (agent == null || agent.isEmpty) {
+    stderr.writeln('--ready requires --agent <login>.');
+    return 64;
+  }
   final logPath = opts.option('review-log') ?? _defaultReviewLog();
   if (logPath == null) {
     stderr.writeln('--ready needs --review-log when HOME is not set.');
@@ -240,20 +240,12 @@ Future<int> runReady(ArgResults opts, {ReadyChecker? checker}) async {
   final log = logFile.existsSync()
       ? parseReviewLog(logFile.readAsStringSync())
       : <ReviewedSha>[];
-  final answerers = {
-    ?opts.option('agent'),
-    ...opts.multiOption('ignore-author'),
-  };
+  final answerers = {agent, ...opts.multiOption('ignore-author')};
   final ready = checker ?? ReadyChecker();
   var allReady = true;
   for (final spec in specs) {
-    final verdict = await ready.check(
-      spec,
-      log,
-      answerers: answerers,
-      user: opts.option('user'),
-    );
-    stdout.writeln(verdict.line);
+    final verdict = await ready.check(spec, log, answerers: answerers);
+    stdout.writeln(verdict.report);
     allReady = allReady && verdict.ready;
   }
   return allReady ? 0 : 1;
