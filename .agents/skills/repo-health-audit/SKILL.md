@@ -21,7 +21,9 @@ that informs a decision, not a backlog.
 
 Code structure (layering, cycles, duplication, public API shape) belongs to a
 structural review. Don't assess it here, but say so in the scorecard and link
-that review if one exists.
+that review if one exists. To start one, use the long-running prompt in
+[references/architecture_entropy_prompt.md](references/architecture_entropy_prompt.md),
+which produced the skills_lint refactor stack.
 
 ## Rules
 
@@ -117,7 +119,7 @@ Save `<repo>_health.md` in your artifact directory:
 
 | Area | Grade | Key evidence |
 |---|---|---|
-Structure: not assessed here (<link to structural review, or "none">).
+Structure: not assessed here (<link to structural review, or "none; see references/architecture_entropy_prompt.md">).
 
 ## <Area> — <Grade>
 - 2–4 evidence bullets with links.
