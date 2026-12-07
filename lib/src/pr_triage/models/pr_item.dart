@@ -34,6 +34,7 @@ const Set<String> kBotReviewerLogins = {
   'auto-submit',
   'flutter-dashboard',
   'copilot-pull-request-reviewer',
+  'fluttergithubbot',
 };
 
 /// Represents a review left on a PR.

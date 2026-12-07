@@ -82,3 +82,44 @@ Secrets and private tokens are excluded from version control and should be confi
 
 3. **SSH Keys**:
    * Ensure SSH keys exist in `~/.ssh/` (`id_ed25519` or `id_rsa`) and are added to GitHub.
+
+### 4. iTerm2 Jetski Tabs (`jtabs`)
+
+`jtabs` saves which Jetski conversation runs in which iTerm2 tab and resumes
+them after a reboot. Build it and add the shell hook:
+
+```bash
+dart compile exe bin/jetski_tabs.dart -o ~/bin/jtabs
+```
+
+```zsh
+# In ~/.zshrc, replacing any older jtabs hook.
+if [[ -o interactive && "$TERM_PROGRAM" == "iTerm.app" && -x "$HOME/bin/jtabs" ]]; then
+  # Once per boot (mkdir is atomic, so only one of the restored tabs wins):
+  # resume saved conversations in the tabs iTerm2 restored.
+  if [[ -f "$HOME/.config/jetski-tabs.json" ]] && mkdir "/tmp/jtabs-restored-$UID" 2>/dev/null; then
+    ( nohup "$HOME/bin/jtabs" restore </dev/null >>"$HOME/.cache/jtabs.log" 2>&1 & )
+  fi
+  # Keep the manifest current. A second watch exits at once.
+  ( nohup "$HOME/bin/jtabs" watch </dev/null >>"$HOME/.cache/jtabs.log" 2>&1 & )
+fi
+```
+
+* `jtabs restore` resumes each saved conversation in the shell tab that
+  iTerm2 restored in the same folder, and opens a new tab only when no idle
+  tab in that folder exists. It never types into a tab that runs `jetski`,
+  another program, or a shell script. If iTerm2 can't be queried, it stops
+  without opening tabs.
+* `jtabs watch` snapshots the open tabs every 5 minutes (`--interval` in
+  seconds) into `~/.config/jetski-tabs.json`. It writes nothing while no tab
+  runs `jetski`. A saved tab that is not running is kept until it has been
+  missing from 3 snapshots in a row. Each change first copies the old manifest
+  to `jetski-tabs.json.bak`. One loop runs at a time.
+* Tabs started with plain `jetskic` (no `--conversation`) are named from
+  `~/.gemini/jetski/cli/history.jsonl`: the conversation whose first prompt
+  came after that `jetski` started, in the same folder. When two plain
+  `jetskic` tabs in one folder could each own a conversation, both are left
+  out rather than risk swapping them.
+* `jtabs snapshot` saves the tabs that run `jetski` now. Add
+  `--history-fallback` to save from running processes or recent history when
+  no tab runs `jetski`. `jtabs list` prints the manifest.
