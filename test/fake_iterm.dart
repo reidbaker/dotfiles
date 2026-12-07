@@ -69,11 +69,23 @@ class FakeTab {
 ///
 /// Never runs a real process.
 class FakeMac {
-  FakeMac(this.tabs, {this.extraPsRows = const [], this.itermRunning = true});
+  FakeMac(
+    this.tabs, {
+    this.extraPsRows = const [],
+    this.itermRunning = true,
+    this.itermQueryFails = false,
+    this.extraCwds = const {},
+  });
 
   final List<FakeTab> tabs;
   final List<String> extraPsRows;
   bool itermRunning;
+
+  /// Makes the session query fail, as when Automation access is denied.
+  bool itermQueryFails;
+
+  /// Working folders of pids in [extraPsRows].
+  final Map<int, String> extraCwds;
 
   /// AppleScript passed to `osascript` that types into or opens tabs.
   final List<String> restoreScripts = [];
@@ -100,6 +112,9 @@ class FakeMac {
       return ProcessResult(0, 0, '', '');
     }
     if (!itermRunning) return ProcessResult(0, 0, '', '');
+    if (itermQueryFails) {
+      return ProcessResult(0, 1, '', 'Not authorized (-1743)');
+    }
     final out = tabs.map((t) => '/dev/${t.tty}|${t.name}\n').join();
     return ProcessResult(0, 0, out, '');
   }
@@ -116,7 +131,7 @@ class FakeMac {
   }
 
   ProcessResult _lsof(String pidList) {
-    final cwds = {for (final t in tabs) ...t.cwds()};
+    final cwds = {for (final t in tabs) ...t.cwds(), ...extraCwds};
     final buf = StringBuffer();
     for (final pid in pidList.split(',').map(int.parse)) {
       final cwd = cwds[pid];

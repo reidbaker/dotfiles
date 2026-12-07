@@ -1,7 +1,10 @@
 import 'dart:io';
 
+import 'package:dotfiles/src/iterm_sessions/live_tabs.dart'
+    show parseSessionList;
 import 'package:dotfiles/src/iterm_sessions/process_table.dart';
 import 'package:dotfiles/src/iterm_sessions/session_manager.dart';
+import 'package:file/local.dart';
 import 'package:file/memory.dart';
 import 'package:test/test.dart';
 
@@ -78,6 +81,7 @@ String historyLine(String cid, String workspace, DateTime at) =>
 
 late MemoryFileSystem fs;
 late List<Duration> sleeps;
+late Set<String> foreignLocks;
 
 SessionManager managerFor(
   Future<ProcessResult> Function(String, List<String>) runner, {
@@ -90,6 +94,7 @@ SessionManager managerFor(
   clock: () => now,
   selfPid: selfPid,
   sleep: (d) async => sleeps.add(d),
+  tryLock: (path) => !foreignLocks.contains(path),
 );
 
 Future<ProcessResult> noopRunner(String exe, List<String> args) async =>
@@ -99,6 +104,7 @@ void main() {
   setUp(() {
     fs = MemoryFileSystem();
     sleeps = [];
+    foreignLocks = {};
   });
 
   _parsingTests();
@@ -148,6 +154,20 @@ void _parsingTests() {
       expect(tab.colorName, 'yellow');
       expect(tab.rgb, const RgbColor(251, 188, 4));
     });
+
+    test('isJtabs matches only the jtabs binary or jetski_tabs.dart', () {
+      PsEntry row(String command) => PsEntry(
+        pid: 1,
+        ppid: 0,
+        tty: '/dev/ttys002',
+        stat: 'S+',
+        elapsed: const Duration(seconds: 1),
+        command: command,
+      );
+      expect(row('vim /x/jtabs-reboot-restore/README.md').isJtabs, isFalse);
+      expect(row('$home/bin/jtabs restore').isJtabs, isTrue);
+      expect(row('dart run bin/jetski_tabs.dart restore').isJtabs, isTrue);
+    });
   });
 
   group('SessionManifest', () {
@@ -191,6 +211,44 @@ void _parsingTests() {
         const Duration(days: 2, hours: 1, minutes: 2, seconds: 3),
       );
       expect(parseEtime('garbage'), isNull);
+      expect(parseEtime('1-02:03'), isNull, reason: 'days need hours');
+      expect(parseEtime('12'), isNull);
+      expect(parseEtime('a:b'), isNull);
+    });
+
+    test('drops only job-name suffixes from session names', () {
+      expect(
+        parseSessionList(
+          '/dev/ttys002|zsh (jetski)\n'
+          '/dev/ttys003|api (staging)\n'
+          '/dev/ttys004|Flutter Mayor\n',
+        ),
+        [
+          ('/dev/ttys002', 'zsh'),
+          ('/dev/ttys003', 'api (staging)'),
+          ('/dev/ttys004', 'Flutter Mayor'),
+        ],
+      );
+    });
+
+    test('rejects a malformed manifest with a FormatException', () {
+      fs.file(manifestPath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync('{"tabs":[{"workspace":"/w"}]}');
+      expect(
+        () => managerFor(noopRunner).loadManifest(),
+        throwsA(isA<FormatException>()),
+      );
+    });
+
+    test('skips history fields of the wrong type', () {
+      fs.file(historyPath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '{"conversationId":"c1","timestamp":1,"workspace":{},"display":3}\n',
+        );
+      final summary = summarizeHistory(fs: fs, historyPath: historyPath);
+      expect(summary['c1']?.workspace, '');
     });
 
     test('reads conversation ids from both flag forms', () {
@@ -322,6 +380,81 @@ void _restoreTests() {
       expect(sleeps, hasLength(3), reason: 'waits for busy tabs to settle');
     });
 
+    test('treats a running shell script as busy', () async {
+      final tabs = rebootedTabs();
+      tabs[0].foregroundCommand = 'bash ./deploy.sh';
+      final mac = FakeMac(tabs);
+      final manager = managerFor(mac.run)..saveManifest(realManifest());
+
+      final plan = await manager.restore();
+
+      expect(plan.open.map((t) => t.conversationId), [cidFlutter]);
+      expect(mac.restoreScripts.single, isNot(contains('/dev/ttys002')));
+    });
+
+    test('treats an editor that shelled out to restore as busy', () async {
+      final tabs = rebootedTabs();
+      tabs[0]
+        ..foregroundCommand = 'vim notes.md'
+        ..foregroundPid = 4000;
+      final mac = FakeMac(
+        tabs,
+        extraPsRows: [
+          '4001 4000 ttys002 S+ 00:01 /bin/sh -c jtabs restore',
+          '4242 4001 ttys002 S+ 00:01 $home/bin/jtabs restore',
+        ],
+      );
+      final manager = managerFor(mac.run, selfPid: 4242)
+        ..saveManifest(realManifest());
+
+      final plan = await manager.restore();
+
+      expect(plan.open.map((t) => t.conversationId), [cidFlutter]);
+      expect(mac.restoreScripts.single, isNot(contains('/dev/ttys002')));
+    });
+
+    test('aborts without opening tabs when iTerm2 cannot be queried', () async {
+      final mac = FakeMac(rebootedTabs(), itermQueryFails: true);
+      final manager = managerFor(mac.run)..saveManifest(realManifest());
+
+      await expectLater(manager.restore(), throwsA(isA<ProcessException>()));
+      expect(mac.restoreScripts, isEmpty);
+    });
+
+    test('skips a plain jetski already running outside iTerm2', () async {
+      final ts = now
+          .subtract(const Duration(minutes: 5))
+          .millisecondsSinceEpoch;
+      fs.file(historyPath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '{"display":"work","timestamp":$ts,"workspace":"$flutterWork",'
+          '"conversationId":"$cidFlutter"}\n',
+        );
+      final mac = FakeMac(
+        [FakeTab(tty: 'ttys002', name: 'zsh', cwd: flutterWork)],
+        extraPsRows: [
+          '900 1 ?? S 10:00 /usr/local/bin/jetski --dangerously-skip-permissions',
+        ],
+        extraCwds: {900: flutterWork},
+      );
+      final manager = managerFor(mac.run)
+        ..saveManifest([
+          const TabSpec(
+            name: 'Flutter',
+            workspace: flutterWork,
+            conversationId: cidFlutter,
+          ),
+        ]);
+
+      final plan = await manager.restore();
+
+      expect(plan.alreadyRunning.map((t) => t.conversationId), [cidFlutter]);
+      expect(plan.reuse, isEmpty);
+      expect(plan.open, isEmpty);
+      expect(mac.restoreScripts, isEmpty);
+    });
+
     test('reuses the tab that runs restore itself', () async {
       final tabs = rebootedTabs();
       tabs[0]
@@ -413,6 +546,38 @@ void _snapshotTests() {
       expect(resumeCalls(rebooted.restoreScripts.single), hasLength(7));
     });
 
+    test('a plain jetski outside iTerm2 competes for conversations in its '
+        'folder', () async {
+      // The tab's jetski has no prompt yet; the conversation that began
+      // after both started may belong to either process.
+      history.writeAsStringSync(
+        historyLine(
+          'f00dcafe-0000-0000-0000-000000000000',
+          scratch,
+          now.subtract(const Duration(minutes: 1)),
+        ),
+      );
+      final mac = FakeMac(
+        [
+          FakeTab(
+            tty: 'ttys002',
+            cwd: scratch,
+            name: 'Mayor',
+            jetskiArgs: '',
+            jetskiElapsed: '10:00',
+          ),
+        ],
+        extraPsRows: [
+          '900 1 ?? S 05:00 /usr/local/bin/jetski --dangerously-skip-permissions',
+        ],
+        extraCwds: {900: scratch},
+      );
+
+      final saved = await managerFor(mac.run).snapshot();
+
+      expect(saved, isEmpty);
+    });
+
     test('keeps saved names when iTerm2 shows only the job name', () async {
       history.writeAsStringSync(historyLine(cidDevconfig, devconfig, now));
       final mac = FakeMac([
@@ -444,7 +609,7 @@ void _snapshotTests() {
           ),
         ]);
 
-      final saved = await manager.snapshot(liveOnly: true);
+      final saved = await manager.snapshot();
 
       expect(saved.map((t) => t.name), [
         'Custom Flutter Mayor',
@@ -454,7 +619,7 @@ void _snapshotTests() {
     });
 
     test(
-      'liveOnly leaves the manifest alone when no tab runs jetski',
+      'snapshot leaves the manifest alone when no tab runs jetski',
       () async {
         history.writeAsStringSync(
           historyLine(cidFlutter, flutterWork, now.subtract(_plainAge)),
@@ -463,7 +628,7 @@ void _snapshotTests() {
           ..saveManifest(realManifest());
         final before = fs.file(manifestPath).readAsStringSync();
 
-        final saved = await manager.snapshot(liveOnly: true);
+        final saved = await manager.snapshot();
 
         expect(saved, isEmpty);
         expect(fs.file(manifestPath).readAsStringSync(), before);
@@ -483,7 +648,7 @@ void _snapshotTests() {
         ],
       );
 
-      final saved = await managerFor(mac.run).snapshot();
+      final saved = await managerFor(mac.run).snapshot(historyFallback: true);
 
       expect(saved, hasLength(1));
       expect(saved.single.conversationId, cidFlutter);
@@ -511,7 +676,7 @@ void _snapshotTests() {
           ),
         ]);
 
-      final saved = await manager.snapshot();
+      final saved = await manager.snapshot(historyFallback: true);
 
       expect(saved.single.name, 'Custom Release Mayor');
       expect(saved.single.colorName, 'red');
@@ -529,20 +694,35 @@ void _snapshotTests() {
           lastPrompt: '',
         );
 
-    test('matches newest process first so an older one cannot take a newer '
-        "process's conversation", () {
+    test('matches processes in one folder when each conversation began '
+        'before the next process started', () {
+      final result = resolvePlainJetskiConversations(
+        processes: const [
+          PlainJetski(pid: 2, cwd: scratch, startMs: 50000),
+          PlainJetski(pid: 1, cwd: scratch, startMs: 10000),
+        ],
+        conversations: [
+          conv('second', scratch, 60000),
+          conv('first', scratch, 20000),
+        ],
+        claimed: const {},
+      );
+      expect(result, {1: 'first', 2: 'second'});
+    });
+
+    test('leaves processes unresolved when either could own a '
+        'conversation', () {
+      // Both processes were running before either conversation began, so
+      // the older process may own the earlier conversation or the later one.
       final result = resolvePlainJetskiConversations(
         processes: const [
           PlainJetski(pid: 1, cwd: scratch, startMs: 10000),
           PlainJetski(pid: 2, cwd: scratch, startMs: 50000),
         ],
-        conversations: [
-          conv('newer-process', scratch, 60000),
-          conv('older-process', scratch, 70000),
-        ],
+        conversations: [conv('c1', scratch, 60000), conv('c2', scratch, 70000)],
         claimed: const {},
       );
-      expect(result, {2: 'newer-process', 1: 'older-process'});
+      expect(result, isEmpty);
     });
 
     test('skips claimed, earlier and other-folder conversations', () {
@@ -583,15 +763,42 @@ void _watchAndCliTests() {
       expect(sleeps, [const Duration(minutes: 5), const Duration(minutes: 5)]);
       expect(manager.loadManifest(), hasLength(7));
       expect('Saved 7 tab(s)'.allMatches(out.toString()), hasLength(1));
-      expect(fs.file(manager.watchLockPath).readAsStringSync().trim(), '99999');
+    });
+
+    test('keeps a saved tab that is not running for '
+        '${SessionManager.watchGraceSnapshots - 1} snapshots, then drops it, '
+        'and backs up the replaced manifest', () async {
+      fs.file(historyPath).createSync(recursive: true);
+      // Only the flutter-work tab has resumed; the others are plain shells.
+      final tabs = rebootedTabs()
+        ..[0].jetskiArgs = '--conversation=$cidFlutter';
+      final manager = managerFor(FakeMac(tabs).run)
+        ..saveManifest(realManifest());
+      final original = fs.file(manifestPath).readAsStringSync();
+
+      Future<List<String>> idsAfter(int snapshots) async {
+        await manager.watch(
+          interval: const Duration(minutes: 5),
+          out: StringBuffer(),
+          err: StringBuffer(),
+          maxIterations: snapshots,
+        );
+        return [for (final t in manager.loadManifest()) t.conversationId];
+      }
+
+      final kept = await idsAfter(SessionManager.watchGraceSnapshots - 1);
+      expect(kept, hasLength(7));
+      expect(kept.first, cidFlutter);
+      expect(fs.file(manifestPath).readAsStringSync(), original);
+      expect(fs.file(manager.backupPath).existsSync(), isFalse);
+
+      expect(await idsAfter(SessionManager.watchGraceSnapshots), [cidFlutter]);
+      expect(fs.file(manager.backupPath).readAsStringSync(), original);
     });
 
     test('exits when another watch loop holds the lock', () async {
-      final mac = FakeMac([])..commandsByPid[321] = '$home/bin/jtabs watch';
-      final manager = managerFor(mac.run);
-      fs.file(manager.watchLockPath)
-        ..createSync(recursive: true)
-        ..writeAsStringSync('321\n');
+      final manager = managerFor(FakeMac([]).run);
+      foreignLocks.add(manager.watchLockPath);
       final out = StringBuffer();
 
       final code = await manager.watch(
@@ -606,23 +813,89 @@ void _watchAndCliTests() {
       expect(sleeps, isEmpty);
     });
 
-    test('takes over a lock left by a dead process', () async {
-      final mac = FakeMac([])..commandsByPid[321] = '/usr/bin/vim';
-      final manager = managerFor(mac.run);
-      fs.file(manager.watchLockPath)
-        ..createSync(recursive: true)
-        ..writeAsStringSync('321\n');
-
-      await manager.watch(
-        interval: const Duration(minutes: 5),
-        out: StringBuffer(),
-        err: StringBuffer(),
-        maxIterations: 1,
+    test('the OS lock excludes another process until it exits', () async {
+      final dir = Directory.systemTemp.createTempSync('jtabs_lock_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/watch.pid';
+      // Pre-seed a longer file to catch missing setPositionSync(0) NUL padding.
+      File(path).writeAsStringSync('999999999999999\n');
+      final holder = await Process.start(Platform.resolvedExecutable, [
+        'test/support/hold_lock.dart',
+        path,
+      ]);
+      final ready = await holder.stdout
+          .transform(const SystemEncoding().decoder)
+          .first;
+      expect(ready.trim(), 'locked');
+      expect(
+        int.tryParse(File(path).readAsStringSync().trim()),
+        holder.pid,
+        reason: 'pid file must have no leading NUL bytes after truncate',
       );
 
-      expect(fs.file(manager.watchLockPath).readAsStringSync().trim(), '99999');
-      expect(sleeps, hasLength(1));
+      // Run the check in another process too: locks are per process.
+      Future<String> tryFromChild() async {
+        final res = await Process.run(Platform.resolvedExecutable, [
+          'test/support/hold_lock.dart',
+          path,
+          '--try',
+        ]);
+        return (res.stdout as String).trim();
+      }
+
+      expect(await tryFromChild(), 'busy');
+      holder.kill();
+      await holder.exitCode;
+      expect(await tryFromChild(), 'locked');
     });
+
+    test(
+      'watch uses OS lock on LocalFileSystem and in-memory lock on MemoryFS',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('jtabs_watch_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final localManager = SessionManager(
+          fs: const LocalFileSystem(),
+          manifestPath: '${dir.path}/jetski-tabs.json',
+          historyPath: '${dir.path}/history.jsonl',
+          runner: FakeMac([]).run,
+          clock: () => now,
+          sleep: (_) async {},
+        );
+        final code = await localManager.watch(
+          interval: const Duration(minutes: 5),
+          out: StringBuffer(),
+          err: StringBuffer(),
+          maxIterations: 0,
+        );
+        expect(code, 0);
+        expect(
+          int.tryParse(
+            File(localManager.watchLockPath).readAsStringSync().trim(),
+          ),
+          pid,
+        );
+
+        // MemoryFileSystem default tryLock must not touch the host disk.
+        final memManager = SessionManager(
+          fs: MemoryFileSystem(),
+          manifestPath: '/nonexistent_root_jtabs/m.json',
+          historyPath: '/nonexistent_root_jtabs/h.jsonl',
+          runner: FakeMac([]).run,
+          clock: () => now,
+          sleep: (_) async {},
+        );
+        expect(
+          await memManager.watch(
+            interval: const Duration(minutes: 5),
+            out: StringBuffer(),
+            err: StringBuffer(),
+            maxIterations: 0,
+          ),
+          0,
+        );
+      },
+    );
   });
 
   group('AppleScript & OSC 6 generation', () {

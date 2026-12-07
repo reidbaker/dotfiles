@@ -70,37 +70,64 @@ const _startSlackMs = 2000;
 /// A plain `jetski` starts a new conversation, so its first prompt in
 /// [conversations] comes after the process started, in the same working
 /// folder. Conversations in [claimed] already belong to another process.
-/// Processes are matched newest first so that an older process can't take
-/// the conversation a newer process created after it.
+///
+/// Several plain processes in one folder are matched oldest first. A
+/// conversation that began before the next process started can only belong
+/// to the current one. When the current process has no such conversation but
+/// a later one exists, either process could own it, so that process and the
+/// later ones in the folder stay unresolved rather than risk a swap.
 Map<int, String> resolvePlainJetskiConversations({
   required List<PlainJetski> processes,
   required Iterable<DiscoveredSession> conversations,
   required Set<String> claimed,
 }) {
-  final taken = {...claimed};
+  final byFolder = <String, List<PlainJetski>>{};
+  for (final proc in processes) {
+    byFolder.putIfAbsent(p.normalize(proc.cwd), () => []).add(proc);
+  }
+  return {
+    for (final MapEntry(key: folder, value: procs) in byFolder.entries)
+      ..._resolveFolder(
+        procs..sort((a, b) => a.startMs.compareTo(b.startMs)),
+        (conversations
+                .where(
+                  (c) =>
+                      !claimed.contains(c.conversationId) &&
+                      p.equals(c.workspace, folder),
+                )
+                .toList()
+              ..sort(
+                (a, b) => a.firstTimestampMs.compareTo(b.firstTimestampMs),
+              ))
+            .map((c) => (c.conversationId, c.firstTimestampMs))
+            .toList(),
+      ),
+  };
+}
+
+/// Matches [procs] (oldest first) in one folder to [candidates] (by first
+/// prompt time, earliest first).
+Map<int, String> _resolveFolder(
+  List<PlainJetski> procs,
+  List<(String, int)> candidates,
+) {
   final result = <int, String>{};
-  final newestFirst = [...processes]
-    ..sort((a, b) => b.startMs.compareTo(a.startMs));
-  for (final proc in newestFirst) {
-    final candidates =
-        conversations
-            .where(
-              (c) =>
-                  !taken.contains(c.conversationId) &&
-                  samePath(c.workspace, proc.cwd) &&
-                  c.firstTimestampMs >= proc.startMs - _startSlackMs,
-            )
-            .toList()
-          ..sort((a, b) => a.firstTimestampMs.compareTo(b.firstTimestampMs));
-    if (candidates.isEmpty) continue;
-    result[proc.pid] = candidates.first.conversationId;
-    taken.add(candidates.first.conversationId);
+  var next = 0;
+  for (final (i, proc) in procs.indexed) {
+    final from = proc.startMs - _startSlackMs;
+    final until = i + 1 < procs.length
+        ? procs[i + 1].startMs - _startSlackMs
+        : null;
+    while (next < candidates.length && candidates[next].$2 < from) {
+      next++;
+    }
+    if (next >= candidates.length) break;
+    if (until != null && candidates[next].$2 >= until) break;
+    result[proc.pid] = candidates[next].$1;
+    next++;
   }
   return result;
 }
-
-/// Whether two folder paths name the same folder, ignoring trailing slashes.
-bool samePath(String a, String b) => p.normalize(a) == p.normalize(b);
 
 /// Reads iTerm2 sessions and classifies what each terminal runs.
 class LiveTabReader {
@@ -123,26 +150,35 @@ class LiveTabReader {
 
   /// Returns every iTerm2 session in order, or an empty list when iTerm2 is
   /// not running. Never launches iTerm2.
-  Future<List<LiveTab>> read() async {
+  Future<List<LiveTab>> read() async => (await readState()).tabs;
+
+  /// Returns every iTerm2 session in order along with every running Jetski
+  /// conversation ID, including plain `jetski` processes running outside
+  /// iTerm2 resolved via history.
+  Future<({List<LiveTab> tabs, Set<String> runningConversationIds})>
+  readState() async {
     final sessions = await _querySessions();
-    if (sessions.isEmpty) return const [];
     final ps = await readProcesses();
     final byPid = {for (final e in ps) e.pid: e};
-    final ignorable = _selfAndAncestors(byPid);
+    final ignorable = _selfAndJtabsAncestors(byPid);
 
     final classified = [
       for (final (tty, _) in sessions)
         _classify(ps.where((e) => e.tty == tty).toList(), byPid, ignorable),
     ];
     final cwds = await _readCwds([
-      for (final c in classified) ?(c.jetski ?? c.shell)?.pid,
+      for (final c in classified) ?c.shell?.pid,
+      for (final e in ps)
+        if (e.isJetski) e.pid,
     ]);
-    final plain = _resolvePlain(ps, classified, cwds);
+    final plain = _resolvePlain(ps, cwds);
 
-    return [
+    final tabs = [
       for (final (i, (tty, name)) in sessions.indexed)
         _toLiveTab(i, tty, name, classified[i], cwds, plain),
     ];
+    final running = {for (final e in ps) ?e.conversationId, ...plain.values};
+    return (tabs: tabs, runningConversationIds: running);
   }
 
   /// Returns every process from `ps`, or an empty list if `ps` fails.
@@ -174,15 +210,13 @@ class LiveTabReader {
     );
   }
 
-  Map<int, String> _resolvePlain(
-    List<PsEntry> ps,
-    List<_TtyState> classified,
-    Map<int, String> cwds,
-  ) {
+  /// Resolves every plain `jetski`, in iTerm2 or not, so that one outside a
+  /// tab competes for conversations in its folder instead of losing them.
+  Map<int, String> _resolvePlain(List<PsEntry> ps, Map<int, String> cwds) {
     final nowMs = clock().millisecondsSinceEpoch;
     final plain = <PlainJetski>[
-      for (final c in classified)
-        if (c.jetski case final j? when j.conversationId == null)
+      for (final j in ps)
+        if (j.isJetski && j.conversationId == null)
           if (cwds[j.pid] case final cwd?)
             PlainJetski(
               pid: j.pid,
@@ -198,11 +232,14 @@ class LiveTabReader {
     );
   }
 
-  Set<int> _selfAndAncestors(Map<int, PsEntry> byPid) {
-    final result = <int>{};
-    int? current = selfPid;
-    while (current != null && current > 1 && result.add(current)) {
-      current = byPid[current]?.ppid;
+  /// This process and the ancestors that run `jtabs` too (such as `dart run`
+  /// wrappers). Stops at the first other process, so a program that launched
+  /// `jtabs` (an editor shelling out) still makes its tab busy.
+  Set<int> _selfAndJtabsAncestors(Map<int, PsEntry> byPid) {
+    final result = {selfPid};
+    var parent = byPid[byPid[selfPid]?.ppid];
+    while (parent != null && parent.isJtabs && result.add(parent.pid)) {
+      parent = byPid[parent.ppid];
     }
     return result;
   }
@@ -237,19 +274,33 @@ tell application "iTerm2"
 end tell
 ''';
     final res = await runner('osascript', ['-e', script]);
-    if (res.exitCode != 0) return const [];
+    if (res.exitCode != 0) {
+      throw ProcessException(
+        'osascript',
+        const ['-e', '<list iTerm2 sessions>'],
+        '${res.stderr}'.trim(),
+        res.exitCode,
+      );
+    }
     return parseSessionList(res.stdout as String);
   }
 }
 
-/// Parses `tty|name` lines, dropping iTerm2's trailing `(job)` suffix.
+/// iTerm2's trailing ` (job)` suffix on a session name.
+final _jobSuffix = RegExp(r'\s*\(([^)]*)\)$');
+
+/// Parses `tty|name` lines, dropping a trailing `(job)` suffix such as
+/// `(jetski)` but keeping user text in parentheses, such as `api (staging)`.
 List<(String, String)> parseSessionList(String stdout) {
   final sessions = <(String, String)>[];
   for (final line in stdout.split('\n')) {
     final idx = line.indexOf('|');
     if (idx <= 0) continue;
     final rawName = line.substring(idx + 1).trim();
-    final cleanName = rawName.replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
+    final job = _jobSuffix.firstMatch(rawName);
+    final cleanName = job != null && isJobTitle(job.group(1)!)
+        ? rawName.substring(0, job.start)
+        : rawName;
     sessions.add((line.substring(0, idx).trim(), cleanName));
   }
   return sessions;
@@ -276,7 +327,7 @@ _TtyState _classify(
   final foreground = procs.where(
     (e) => e.isForeground && !ignorable.contains(e.pid),
   );
-  final idle = shell != null && foreground.every((e) => e.isShell);
+  final idle = shell != null && foreground.every((e) => e.pid == shell.pid);
   return _TtyState(
     idle ? TabActivity.idleShell : TabActivity.busy,
     shell: shell,
