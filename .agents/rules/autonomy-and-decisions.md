@@ -8,6 +8,7 @@ trigger: always_on
 - Ask first before anything public and hard to undo (merging, releasing, posting as `reidbaker`, closing someone else's PR) and before spending a large share of quota.
 - Exceptions: on PRs you own or shepherd, do these as `reidbaker` without asking, with `~/devconfig/bin/gh_write_as reidbaker <action> <owner/repo> <target>`. Never use `gh auth switch`: other agents share the active account.
   - add the `CICD` label: `add-cicd-label <owner/repo> <pr>`.
+  - add `cp: stable` or `cp: beta` to a merged PR when starting a cherry-pick the user asked for, and `cp: review` to the cherry-pick PR: `add-cp-stable-label`, `add-cp-beta-label`, `add-cp-review-label <owner/repo> <pr>`.
   - approve fork GitHub Actions runs: `approve-fork-runs <owner/repo> <head-sha>` (run proactively after every push to a fork PR you own, including `flutter/flutter`, `flutter/website`, and `flutter/cocoon`, so the user does not have to click "Approve workflows").
   - re-add `autosubmit`: `add-autosubmit-label <owner/repo> <pr>`.
   - comment `/gcbrun` to start Cloud Build checks that wait on a collaborator: `comment-gcbrun <owner/repo> <pr>`.

@@ -107,6 +107,9 @@ int _checkReadFlag(List<String> args, int i) {
 enum WriteAction {
   addCicdLabel('add-cicd-label', 'PR number'),
   addAutosubmitLabel('add-autosubmit-label', 'PR number'),
+  addCpStableLabel('add-cp-stable-label', 'PR number'),
+  addCpBetaLabel('add-cp-beta-label', 'PR number'),
+  addCpReviewLabel('add-cp-review-label', 'PR number'),
   commentGcbrun('comment-gcbrun', 'PR number'),
   approveForkRuns('approve-fork-runs', 'head SHA');
 
@@ -169,6 +172,9 @@ Future<List<List<String>>> planWrite(
         'labels[]=autosubmit',
       ],
     ],
+    WriteAction.addCpStableLabel => _addLabel(repo, target, 'cp: stable'),
+    WriteAction.addCpBetaLabel => _addLabel(repo, target, 'cp: beta'),
+    WriteAction.addCpReviewLabel => _addLabel(repo, target, 'cp: review'),
     WriteAction.commentGcbrun => [
       [...post, 'repos/$repo/issues/$target/comments', '-f', 'body=/gcbrun'],
     ],
@@ -178,6 +184,16 @@ Future<List<List<String>>> planWrite(
     ],
   };
 }
+
+/// The command that adds exactly [label] to PR [pr] in [repo].
+List<List<String>> _addLabel(String repo, String pr, String label) => [
+  [
+    ...['api', '--method', 'POST', '--silent'],
+    'repos/$repo/issues/$pr/labels',
+    '-f',
+    'labels[]=$label',
+  ],
+];
 
 /// IDs of the fork runs in [repo] for [sha] that wait for approval.
 Future<List<int>> _forkRunsAwaitingApproval(
