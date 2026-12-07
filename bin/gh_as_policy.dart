@@ -11,6 +11,10 @@ import 'package:dotfiles/src/pr_triage/github_fetcher.dart';
 /// action. A refused request exits [kRejectedExitCode] with the reason on
 /// stderr.
 Future<void> main(List<String> args) async {
+  if (args.length == 1 && args.first == 'write-help') {
+    stdout.writeln(writeUsage);
+    return;
+  }
   try {
     final plan = switch (args.firstOrNull) {
       'read' => [planRead(args.sublist(1))],
