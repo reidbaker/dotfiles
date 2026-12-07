@@ -85,14 +85,18 @@ yours.
    reruns, and whether the contributor docs and any definition-of-done skill
    match what CI enforces. List checks CI runs that the docs omit, and steps
    the docs require that CI cannot check.
-4. **Ownership per piece.** Read `ownership`. For each piece: who changed
-   and reviewed it, when it was last touched, whether it has tests, and
-   whether CODEOWNERS names a human who actually reviews it (an owner who is
-   a bot or agent account, or who never appears as a reviewer, is not an
-   owner). A repo-wide reviewer share near 1.0 means one person is the bus
-   factor, but the per-piece view shows which parts rot first. Also check who
-   files issues and whether users have a way to (templates, labels, a
-   documented channel).
+4. **Ownership per piece.** First check `prs.top_reviewer_share`. At 0.8
+   or above, one person reviews nearly everything, and the per-piece view
+   only repeats that (on skills_lint every piece was the same reviewer).
+   Report the single owner as the finding and skip the per-piece table.
+   Below 0.8, read `ownership`: it is where a reassuring repo-wide number
+   hides pieces one person carries (on flutter/flutter, a repo-wide 0.08
+   hid 34 pieces at 0.3–0.6) and dormant pieces nobody owns. For each piece
+   that stands out: who changed and reviewed it, when it was last touched,
+   whether it has tests, and whether CODEOWNERS names a human who actually
+   reviews it (a bot or agent account, or someone who never reviews, is not
+   an owner). Also check who files issues and whether users have a way to
+   (templates, labels, a documented channel).
 5. **Written contracts.** For each external contract (rule behavior, config
    schema, output formats, exit codes, versioning policy), check that it is
    documented and that a test fails if a contributor breaks it.
