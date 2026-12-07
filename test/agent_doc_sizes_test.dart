@@ -8,12 +8,12 @@ void main() {
 
   const alwaysOn = '---\ntrigger: always_on\n---\n';
 
-  /// Writes [chars] characters to [path]. Rule files get `trigger:
-  /// always_on` frontmatter on top, which is not counted in [chars] tests
-  /// below because they compare against totals computed the same way.
+  /// Writes [chars] total characters to [path], including the leading YAML
+  /// frontmatter prefix on rule files.
   void write(String path, int chars, {String char = 'a', String? head}) {
     final isRule = path.startsWith('.agents/rules/') && path.endsWith('.md');
     final prefix = head ?? (isRule ? alwaysOn : '');
+    RangeError.checkNotNegative(chars - prefix.length, 'chars');
     fs.file('$root/$path')
       ..createSync(recursive: true)
       ..writeAsStringSync(prefix + char * (chars - prefix.length));
@@ -151,5 +151,50 @@ void main() {
       '.agents/rules/no-glob.md',
     ]);
     expect(report.ok, isFalse);
+  });
+
+  test('accepts valid glob, manual, CRLF, and EOF-fenced frontmatter', () {
+    fs.file('$root/.agents/rules/glob-rule.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('---\ntrigger: glob\nglobs: "*.dart"\n---\n# Glob\n');
+    fs.file('$root/.agents/rules/manual-rule.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('---\ntrigger: manual\n---\n# Manual\n');
+    fs.file('$root/.agents/rules/crlf-eof.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('---\r\ntrigger: always_on\r\n---');
+    fs.file('$root/.agents/rules/dashed-desc.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(
+        '---\ntrigger: model_decision\ndescription: "a\\n---b"\n---\n# Ok\n',
+      );
+
+    final report = measureAgentDocs(fs, root, alwaysLoadedCap: 100);
+
+    expect(report.ok, isTrue, reason: '${report.frontmatterErrors}');
+    expect(report.alwaysLoadedFiles, ['.agents/rules/crlf-eof.md']);
+  });
+
+  test('rejects non-standalone closing fences and non-map or empty YAML', () {
+    fs.file('$root/.agents/rules/extra-fence.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('---\ntrigger: always_on\n----\n# Rule\n');
+    fs.file('$root/.agents/rules/empty-yaml.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('---\n\n---\n# Empty\n');
+    fs.file('$root/.agents/rules/non-string.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(
+        '---\ntrigger: model_decision\ndescription: 123\n---\n# Num\n',
+      );
+
+    final report = measureAgentDocs(fs, root);
+
+    expect(report.ok, isFalse);
+    expect(report.frontmatterErrors.map((e) => e.split(':').first), [
+      '.agents/rules/empty-yaml.md',
+      '.agents/rules/extra-fence.md',
+      '.agents/rules/non-string.md',
+    ]);
   });
 }

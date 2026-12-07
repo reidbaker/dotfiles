@@ -190,13 +190,15 @@ String? _validateRuleFrontmatter(File rule) {
 bool _hasNonEmptyString(Object? value) =>
     value is String && value.trim().isNotEmpty;
 
+final RegExp _closingFence = RegExp(r'\n---[ \t]*(?=\n|$)');
+
 /// Parses the leading YAML frontmatter map of [rule], or returns null when
 /// absent or malformed.
 Map<Object?, Object?>? _frontmatter(File rule) {
   final text = rule.readAsStringSync().replaceAll('\r\n', '\n');
   if (!text.startsWith('---\n')) return null;
-  final end = text.indexOf('\n---', 4);
-  if (end < 0) return null;
+  final end = _closingFence.allMatches(text, 4).firstOrNull?.start;
+  if (end == null) return null;
   try {
     final parsed = loadYaml(text.substring(4, end));
     return parsed is YamlMap ? parsed : null;
