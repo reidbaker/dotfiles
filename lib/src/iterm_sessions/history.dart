@@ -1,0 +1,75 @@
+import 'dart:convert';
+
+import 'package:dotfiles/src/iterm_sessions/models.dart';
+import 'package:file/file.dart';
+
+/// Reads Jetski's CLI `history.jsonl` and summarizes it per conversation.
+///
+/// Each line records one prompt with its `conversationId`, `workspace` and
+/// `timestamp`. Lines are appended in time order, so the first line seen for
+/// a conversation is its first prompt.
+Map<String, DiscoveredSession> summarizeHistory({
+  required FileSystem fs,
+  required String historyPath,
+}) {
+  final file = fs.file(historyPath);
+  if (!file.existsSync()) return const {};
+
+  final grouped = <String, DiscoveredSession>{};
+  for (final line in file.readAsLinesSync()) {
+    final parsed = _parseHistoryLine(line);
+    if (parsed == null) continue;
+    final prev = grouped[parsed.conversationId];
+    grouped[parsed.conversationId] = prev == null
+        ? parsed
+        : DiscoveredSession(
+            conversationId: parsed.conversationId,
+            workspace: parsed.workspace.isNotEmpty
+                ? parsed.workspace
+                : prev.workspace,
+            firstTimestampMs: prev.firstTimestampMs,
+            lastTimestampMs: parsed.lastTimestampMs,
+            firstPrompt: prev.firstPrompt,
+            lastPrompt: parsed.lastPrompt,
+          );
+  }
+  return grouped;
+}
+
+/// Returns conversations active within [maxAge] of [now], newest first.
+List<DiscoveredSession> discoverRecentSessions({
+  required FileSystem fs,
+  required String historyPath,
+  required DateTime now,
+  Duration maxAge = const Duration(hours: 72),
+}) {
+  final cutoffMs = now.subtract(maxAge).millisecondsSinceEpoch;
+  return summarizeHistory(
+      fs: fs,
+      historyPath: historyPath,
+    ).values.where((s) => s.lastTimestampMs >= cutoffMs).toList()
+    ..sort((a, b) => b.lastTimestampMs.compareTo(a.lastTimestampMs));
+}
+
+DiscoveredSession? _parseHistoryLine(String line) {
+  if (line.trim().isEmpty) return null;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(line);
+  } on FormatException {
+    return null;
+  }
+  if (decoded is! Map<String, dynamic>) return null;
+  final cid = decoded['conversationId'];
+  final ts = decoded['timestamp'];
+  if (cid is! String || cid.isEmpty || ts is! int) return null;
+  final ws = decoded['workspace'] as String? ?? '';
+  final display = decoded['display'] as String? ?? '';
+  return DiscoveredSession(
+    conversationId: cid,
+    workspace: ws,
+    lastTimestampMs: ts,
+    firstPrompt: display,
+    lastPrompt: display,
+  );
+}

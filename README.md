@@ -82,3 +82,36 @@ Secrets and private tokens are excluded from version control and should be confi
 
 3. **SSH Keys**:
    * Ensure SSH keys exist in `~/.ssh/` (`id_ed25519` or `id_rsa`) and are added to GitHub.
+
+### 4. iTerm2 Jetski Tabs (`jtabs`)
+
+`jtabs` saves which Jetski conversation runs in which iTerm2 tab and resumes
+them after a reboot. Build it and add the shell hook:
+
+```bash
+dart compile exe bin/jetski_tabs.dart -o ~/bin/jtabs
+```
+
+```zsh
+# In ~/.zshrc: once per boot, resume saved tabs, then keep the manifest current.
+if [[ -o interactive && "$TERM_PROGRAM" == "iTerm.app" && ! -f "/tmp/jtabs-restored-$UID" && -x "$HOME/bin/jtabs" ]]; then
+  touch "/tmp/jtabs-restored-$UID"
+  [[ -f "$HOME/.config/jetski-tabs.json" ]] && "$HOME/bin/jtabs" restore
+  ( nohup "$HOME/bin/jtabs" watch </dev/null >/dev/null 2>&1 & )
+fi
+```
+
+* `jtabs restore` resumes each saved conversation in the shell tab that
+  iTerm2 restored in the same folder, and opens a new tab only when no idle
+  tab in that folder exists. It never types into a tab that runs `jetski` or
+  another program.
+* `jtabs watch` snapshots the open tabs every 5 minutes (`--interval` in
+  seconds) into `~/.config/jetski-tabs.json`. It writes only when at least one
+  tab runs `jetski` and the content changed, so it never replaces the saved
+  tabs with an empty list before `restore` runs. One loop runs at a time; a
+  second `watch` exits.
+* Tabs started with plain `jetskic` (no `--conversation`) are named from
+  `~/.gemini/jetski/cli/history.jsonl`: the first conversation whose first
+  prompt came after that `jetski` started, in the same folder.
+* `jtabs snapshot` saves the open tabs on demand, and `jtabs list` prints the
+  manifest.

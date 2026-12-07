@@ -2,178 +2,28 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:dotfiles/src/iterm_sessions/history.dart';
 import 'package:dotfiles/src/iterm_sessions/iterm_state_reader.dart';
+import 'package:dotfiles/src/iterm_sessions/live_tabs.dart';
+import 'package:dotfiles/src/iterm_sessions/models.dart';
+import 'package:dotfiles/src/iterm_sessions/restore_planner.dart';
 import 'package:file/file.dart';
 import 'package:path/path.dart' as p;
 
+export 'package:dotfiles/src/iterm_sessions/history.dart'
+    show discoverRecentSessions, summarizeHistory;
 export 'package:dotfiles/src/iterm_sessions/iterm_state_reader.dart'
     show SavedSessionColor, parseSavedSessionXml, readItermSavedTabColors;
-
-/// Function signature for running external processes (`osascript`, `ps`).
-typedef ProcessRunner = Future<ProcessResult> Function(
-  String executable,
-  List<String> arguments,
-);
-
-/// An RGB color for an iTerm2 tab (0-255 per channel).
-class RgbColor {
-  const RgbColor(this.r, this.g, this.b);
-
-  factory RgbColor.fromJson(Map<String, dynamic> json) =>
-      RgbColor(json['r'] as int, json['g'] as int, json['b'] as int);
-
-  final int r;
-  final int g;
-  final int b;
-
-  /// Named palette of distinct iTerm2 tab colors.
-  static const Map<String, RgbColor> palette = {
-    'blue': RgbColor(66, 133, 244),
-    'purple': RgbColor(161, 66, 244),
-    'green': RgbColor(52, 168, 83),
-    'orange': RgbColor(250, 123, 23),
-    'teal': RgbColor(20, 184, 166),
-    'yellow': RgbColor(251, 188, 4),
-    'red': RgbColor(234, 67, 53),
-    'pink': RgbColor(236, 72, 153),
-  };
-
-  /// Raw OSC 6 escape sequence understood by iTerm2 to color a tab.
-  String toOsc6Raw() =>
-      '\x1B]6;1;bg;red;brightness;$r\x07'
-      '\x1B]6;1;bg;green;brightness;$g\x07'
-      '\x1B]6;1;bg;blue;brightness;$b\x07';
-
-  /// Shell `printf` command that sets the tab color before launching `jetski`.
-  String toOsc6ShellPrintf() =>
-      "printf '\\033]6;1;bg;red;brightness;$r\\a"
-      "\\033]6;1;bg;green;brightness;$g\\a"
-      "\\033]6;1;bg;blue;brightness;$b\\a'";
-
-  Map<String, dynamic> toJson() => {'r': r, 'g': g, 'b': b};
-
-  @override
-  bool operator ==(Object other) =>
-      other is RgbColor && other.r == r && other.g == g && other.b == b;
-
-  @override
-  int get hashCode => Object.hash(r, g, b);
-}
-
-/// Specification for a single iTerm2 Mayor tab and its Jetski conversation.
-class TabSpec {
-  const TabSpec({
-    required this.name,
-    required this.workspace,
-    required this.conversationId,
-    this.colorName,
-    this.rgb,
-  });
-
-  factory TabSpec.fromJson(Map<String, dynamic> json) {
-    final rawRgb = json['rgb'];
-    final colorName = json['colorName'] as String?;
-    return TabSpec(
-      name: json['name'] as String,
-      workspace: json['workspace'] as String,
-      conversationId: json['conversationId'] as String,
-      colorName: colorName,
-      rgb: rawRgb is Map<String, dynamic>
-          ? RgbColor.fromJson(rawRgb)
-          : (colorName != null ? RgbColor.palette[colorName] : null),
-    );
-  }
-
-  final String name;
-  final String workspace;
-  final String conversationId;
-  final String? colorName;
-  final RgbColor? rgb;
-
-  Map<String, dynamic> toJson() => {
-    'name': name,
-    'workspace': workspace,
-    'conversationId': conversationId,
-    if (colorName != null) 'colorName': colorName,
-    if (rgb != null) 'rgb': rgb!.toJson(),
-  };
-}
-
-/// A recent CLI conversation entry discovered from `history.jsonl`.
-class DiscoveredSession {
-  const DiscoveredSession({
-    required this.conversationId,
-    required this.workspace,
-    required this.lastTimestampMs,
-    required this.firstPrompt,
-    required this.lastPrompt,
-  });
-
-  final String conversationId;
-  final String workspace;
-  final int lastTimestampMs;
-  final String firstPrompt;
-  final String lastPrompt;
-}
-
-/// Reads `~/.gemini/jetski/cli/history.jsonl` and returns recent conversations.
-List<DiscoveredSession> discoverRecentSessions({
-  required FileSystem fs,
-  required String historyPath,
-  required DateTime now,
-  Duration maxAge = const Duration(hours: 72),
-}) {
-  final file = fs.file(historyPath);
-  if (!file.existsSync()) return const [];
-
-  final cutoffMs = now.subtract(maxAge).millisecondsSinceEpoch;
-  final grouped = <String, DiscoveredSession>{};
-
-  for (final line in file.readAsLinesSync()) {
-    final parsed = _parseHistoryLine(line);
-    if (parsed == null) continue;
-    final prev = grouped[parsed.conversationId];
-    grouped[parsed.conversationId] = prev == null
-        ? parsed
-        : DiscoveredSession(
-            conversationId: parsed.conversationId,
-            workspace: parsed.workspace.isNotEmpty
-                ? parsed.workspace
-                : prev.workspace,
-            lastTimestampMs: parsed.lastTimestampMs,
-            firstPrompt: prev.firstPrompt,
-            lastPrompt: parsed.lastPrompt,
-          );
-  }
-
-  final recent =
-      grouped.values.where((s) => s.lastTimestampMs >= cutoffMs).toList()
-        ..sort((a, b) => b.lastTimestampMs.compareTo(a.lastTimestampMs));
-  return recent;
-}
-
-DiscoveredSession? _parseHistoryLine(String line) {
-  if (line.trim().isEmpty) return null;
-  final Object? decoded;
-  try {
-    decoded = jsonDecode(line);
-  } on FormatException {
-    return null;
-  }
-  if (decoded is! Map<String, dynamic>) return null;
-  final cid = decoded['conversationId'];
-  final ts = decoded['timestamp'];
-  if (cid is! String || cid.isEmpty || ts is! int) return null;
-  final ws = decoded['workspace'] as String? ?? '';
-  final display = decoded['display'] as String? ?? '';
-  return DiscoveredSession(
-    conversationId: cid,
-    workspace: ws,
-    lastTimestampMs: ts,
-    firstPrompt: display,
-    lastPrompt: display,
-  );
-}
+export 'package:dotfiles/src/iterm_sessions/live_tabs.dart'
+    show
+        LiveTab,
+        PlainJetski,
+        ProcessRunner,
+        TabActivity,
+        resolvePlainJetskiConversations;
+export 'package:dotfiles/src/iterm_sessions/models.dart';
+export 'package:dotfiles/src/iterm_sessions/restore_planner.dart'
+    show RestorePlan, planRestore;
 
 /// Infers a friendly Mayor tab title and color from workspace/prompt cues.
 TabSpec inferSessionConfig({
@@ -223,23 +73,58 @@ class SessionManager {
   SessionManager({
     required this.fs,
     required this.manifestPath,
+    required this.historyPath,
     ProcessRunner? runner,
     this.jetskiBinary = '/usr/local/bin/jetski',
-  }) : runner = runner ?? Process.run;
+    DateTime Function()? clock,
+    int? selfPid,
+    Future<void> Function(Duration)? sleep,
+    this.settleAttempts = 3,
+    this.settleDelay = const Duration(seconds: 2),
+  }) : runner = runner ?? Process.run,
+       clock = clock ?? DateTime.now,
+       selfPid = selfPid ?? pid,
+       sleep = sleep ?? Future<void>.delayed;
 
   final FileSystem fs;
   final String manifestPath;
+
+  /// Jetski CLI `history.jsonl`, used to name conversations of tabs that run
+  /// `jetski` without `--conversation`.
+  final String historyPath;
   final ProcessRunner runner;
   final String jetskiBinary;
+  final DateTime Function() clock;
+  final int selfPid;
+  final Future<void> Function(Duration) sleep;
 
-  /// Persists [tabs] to [manifestPath].
-  void saveManifest(List<TabSpec> tabs) {
+  /// How many times `restore` re-reads the tabs while some are busy and a
+  /// saved tab has no match. Right after login, restored tabs may still be
+  /// running their shell startup files.
+  final int settleAttempts;
+  final Duration settleDelay;
+
+  /// File that records the pid of the running `watch` loop.
+  String get watchLockPath => '$manifestPath.watch.pid';
+
+  LiveTabReader get _reader => LiveTabReader(
+    fs: fs,
+    runner: runner,
+    historyPath: historyPath,
+    clock: clock,
+    selfPid: selfPid,
+  );
+
+  /// Persists [tabs] to [manifestPath]. Returns false when the file already
+  /// held the same content.
+  bool saveManifest(List<TabSpec> tabs) {
     final file = fs.file(manifestPath);
-    file.parent.createSync(recursive: true);
     final payload = {'tabs': tabs.map((t) => t.toJson()).toList()};
-    file.writeAsStringSync(
-      '${const JsonEncoder.withIndent('  ').convert(payload)}\n',
-    );
+    final text = '${const JsonEncoder.withIndent('  ').convert(payload)}\n';
+    if (file.existsSync() && file.readAsStringSync() == text) return false;
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(text);
+    return true;
   }
 
   /// Reads saved [TabSpec] entries from [manifestPath].
@@ -254,97 +139,41 @@ class SessionManager {
         .toList();
   }
 
-  /// Queries `ps` for currently running `jetski --conversation <id>` processes.
-  Future<Set<String>> findOpenConversationIds() async {
-    final res = await runner('ps', ['ax', '-o', 'command=']);
-    if (res.exitCode != 0) return const {};
-    final ids = <String>{};
-    final pattern = RegExp(r'--conversation\s+([0-9a-fA-F-]{8,})');
-    for (final line in (res.stdout as String).split('\n')) {
-      final match = pattern.firstMatch(line);
-      if (match != null) ids.add(match.group(1)!);
-    }
-    return ids;
-  }
-
-  /// Queries `ps` for TTY -> conversationId of running `jetski` processes.
-  Future<Map<String, String>> _findTtyToConversationId() async {
-    final res = await runner('ps', ['ax', '-o', 'tty=,command=']);
-    if (res.exitCode != 0) return const {};
-    final map = <String, String>{};
-    final pattern = RegExp(r'^(\S+)\s+.*--conversation\s+([0-9a-fA-F-]{8,})');
-    for (final line in (res.stdout as String).split('\n')) {
-      final m = pattern.firstMatch(line.trim());
-      if (m != null) map['/dev/${m.group(1)}'] = m.group(2)!;
-    }
-    return map;
-  }
-
-  /// Queries iTerm2 via AppleScript for live `(tty, sessionName)` in tab order.
-  Future<List<(String, String)>> _queryLiveTabOrder() async {
-    const script = '''
-tell application "iTerm2"
-  if (count of windows) = 0 then return ""
-  set out to ""
-  repeat with t in tabs of current window
-    tell current session of t
-      set out to out & (tty) & "|" & (name) & linefeed
-    end tell
-  end repeat
-  return out
-end tell
-''';
-    final res = await runner('osascript', ['-e', script]);
-    if (res.exitCode != 0) return const [];
-    final tabs = <(String, String)>[];
-    for (final line in (res.stdout as String).split('\n')) {
-      final idx = line.indexOf('|');
-      if (idx > 0) {
-        final rawName = line.substring(idx + 1).trim();
-        final cleanName = rawName.replaceFirst(RegExp(r'\s*\([^)]*\)$'), '');
-        tabs.add((line.substring(0, idx).trim(), cleanName));
-      }
-    }
-    return tabs;
-  }
+  /// Conversation ids named by running `jetski --conversation` processes.
+  Future<Set<String>> findOpenConversationIds() async => {
+    for (final e in await _reader.readProcesses()) ?e.conversationId,
+  };
 
   /// Captures active Jetski conversations in exact iTerm2 tab order (along with
   /// any custom UI tab colors in `restorable-state.sqlite`) and updates
   /// [manifestPath].
+  ///
+  /// With [liveOnly], only tabs that run `jetski` count, and the manifest is
+  /// left alone when none do. `watch` uses this so that a snapshot taken
+  /// before `restore` has run never replaces the saved tabs.
   Future<List<TabSpec>> snapshot({
-    required String historyPath,
-    required DateTime now,
     String? itermSqlitePath,
     Duration maxAge = const Duration(hours: 24),
+    bool liveOnly = false,
   }) async {
     final existingById = {
       for (final tab in loadManifest()) tab.conversationId: tab,
     };
-    final recentById = {
-      for (final s in discoverRecentSessions(
-        fs: fs,
-        historyPath: historyPath,
-        now: now,
-        maxAge: const Duration(days: 30),
-      ))
-        s.conversationId: s,
-    };
+    final summaries = summarizeHistory(fs: fs, historyPath: historyPath);
 
     final liveSpecs = await _snapshotFromLiveTabs(
       existingById: existingById,
-      recentById: recentById,
+      summaries: summaries,
       itermSqlitePath: itermSqlitePath,
     );
-    if (liveSpecs.isNotEmpty) {
-      saveManifest(liveSpecs);
+    if (liveSpecs.isNotEmpty || liveOnly) {
+      if (liveSpecs.isNotEmpty) saveManifest(liveSpecs);
       return liveSpecs;
     }
 
     final fallbackSpecs = await _snapshotFromProcessesOrHistory(
       existingById: existingById,
-      recentById: recentById,
-      historyPath: historyPath,
-      now: now,
+      summaries: summaries,
       maxAge: maxAge,
     );
     if (fallbackSpecs.isNotEmpty) saveManifest(fallbackSpecs);
@@ -353,58 +182,59 @@ end tell
 
   Future<List<TabSpec>> _snapshotFromLiveTabs({
     required Map<String, TabSpec> existingById,
-    required Map<String, DiscoveredSession> recentById,
+    required Map<String, DiscoveredSession> summaries,
     String? itermSqlitePath,
   }) async {
-    final liveTabs = await _queryLiveTabOrder();
-    if (liveTabs.isEmpty) return const [];
-    final ttyToCid = await _findTtyToConversationId();
-    if (ttyToCid.isEmpty) return const [];
+    final jetskiTabs = (await _reader.read()).where(
+      (t) => t.conversationId != null,
+    );
+    if (jetskiTabs.isEmpty) return const [];
 
     final home = Platform.environment['HOME'] ?? '';
-    final sqlite =
-        itermSqlitePath ??
-        p.join(
-          home,
-          'Library',
-          'Application Support',
-          'iTerm2',
-          'SavedState',
-          'restorable-state.sqlite',
-        );
+    final sqlite = itermSqlitePath ?? _defaultItermSqlitePath(home);
     final ttyColors = fs.file(sqlite).existsSync()
         ? await readItermSavedTabColors(sqlitePath: sqlite, runner: runner)
         : const <String, RgbColor>{};
 
-    final specs = <TabSpec>[];
-    for (final (tty, tabTitle) in liveTabs) {
-      final cid = ttyToCid[tty];
-      if (cid == null) continue;
-      final existing = existingById[cid];
-      final info = recentById[cid];
-      final liveColor = ttyColors[tty] ?? existing?.rgb;
-      final ws = existing?.workspace ?? info?.workspace ?? home;
-      final name = tabTitle.isNotEmpty
-          ? tabTitle
-          : (existing?.name ?? 'Jetski Mayor');
-      specs.add(
-        TabSpec(
-          name: name,
-          workspace: ws,
-          conversationId: cid,
-          colorName: existing?.colorName,
-          rgb: liveColor,
+    return [
+      for (final tab in jetskiTabs)
+        _specForLiveTab(
+          tab,
+          existing: existingById[tab.conversationId],
+          info: summaries[tab.conversationId],
+          liveColor: ttyColors[tab.tty],
+          home: home,
         ),
-      );
-    }
-    return specs;
+    ];
+  }
+
+  TabSpec _specForLiveTab(
+    LiveTab tab, {
+    required TabSpec? existing,
+    required DiscoveredSession? info,
+    required RgbColor? liveColor,
+    required String home,
+  }) {
+    final workspace = tab.cwd ?? existing?.workspace ?? info?.workspace ?? home;
+    final fallback =
+        existing ??
+        inferSessionConfig(
+          conversationId: tab.conversationId!,
+          workspace: workspace,
+          firstPrompt: info?.firstPrompt ?? '',
+        );
+    return TabSpec(
+      name: _isJobTitle(tab.name) ? fallback.name : tab.name,
+      workspace: workspace,
+      conversationId: tab.conversationId!,
+      colorName: fallback.colorName,
+      rgb: liveColor ?? fallback.rgb,
+    );
   }
 
   Future<List<TabSpec>> _snapshotFromProcessesOrHistory({
     required Map<String, TabSpec> existingById,
-    required Map<String, DiscoveredSession> recentById,
-    required String historyPath,
-    required DateTime now,
+    required Map<String, DiscoveredSession> summaries,
     required Duration maxAge,
   }) async {
     final openIds = await findOpenConversationIds();
@@ -413,7 +243,7 @@ end tell
         : discoverRecentSessions(
             fs: fs,
             historyPath: historyPath,
-            now: now,
+            now: clock(),
             maxAge: maxAge,
           ).map((s) => s.conversationId).toSet();
 
@@ -424,7 +254,7 @@ end tell
         specs.add(existing);
         continue;
       }
-      final info = recentById[cid];
+      final info = summaries[cid];
       if (info == null) continue;
       specs.add(
         inferSessionConfig(
@@ -437,21 +267,32 @@ end tell
     return specs;
   }
 
-  /// Opens iTerm2 tabs for saved sessions not already running.
-  Future<List<TabSpec>> restore({
-    Set<String>? alreadyOpenConversationIds,
-  }) async {
-    final tabs = loadManifest();
-    if (tabs.isEmpty) return const [];
-    final openIds =
-        alreadyOpenConversationIds ?? await findOpenConversationIds();
-    final missing = tabs
-        .where((t) => !openIds.contains(t.conversationId))
-        .toList();
-    if (missing.isEmpty) return const [];
+  /// Resumes saved conversations that are not already running.
+  ///
+  /// Each saved tab is resumed in an idle shell tab in the same folder (as
+  /// iTerm2 leaves them after restoring its windows at login); only saved
+  /// tabs without such a match get a new tab. See [planRestore].
+  Future<RestorePlan> restore() async {
+    final manifest = loadManifest();
+    if (manifest.isEmpty) {
+      return const RestorePlan(reuse: [], open: [], alreadyRunning: []);
+    }
 
-    final script = _buildRestoreAppleScript(missing);
-    final result = await runner('osascript', ['-e', script]);
+    var (plan, anyBusy) = await _planRestore(manifest);
+    for (
+      var i = 0;
+      i < settleAttempts && plan.open.isNotEmpty && anyBusy;
+      i++
+    ) {
+      await sleep(settleDelay);
+      (plan, anyBusy) = await _planRestore(manifest);
+    }
+    if (plan.reuse.isEmpty && plan.open.isEmpty) return plan;
+
+    final result = await runner('osascript', [
+      '-e',
+      _buildRestoreAppleScript(plan),
+    ]);
     if (result.exitCode != 0) {
       throw ProcessException(
         'osascript',
@@ -460,47 +301,173 @@ end tell
         result.exitCode,
       );
     }
-    return missing;
+    return plan;
   }
 
-  String _buildRestoreAppleScript(List<TabSpec> tabs) {
-    final buf = StringBuffer()
+  Future<(RestorePlan, bool)> _planRestore(List<TabSpec> manifest) async {
+    final tabs = await _reader.read();
+    final plan = planRestore(
+      manifest: manifest,
+      tabs: tabs,
+      runningConversationIds: await findOpenConversationIds(),
+    );
+    return (plan, tabs.any((t) => t.activity == TabActivity.busy));
+  }
+
+  String _buildRestoreAppleScript(RestorePlan plan) {
+    final buf = StringBuffer();
+    if (plan.reuse.isNotEmpty) {
+      buf.write(_resumeInTtyHandler);
+      for (final (tab, spec) in plan.reuse) {
+        buf.writeln(
+          'resumeInTty("${_escapeAppleScript(tab.tty)}", '
+          '"${_escapeAppleScript(spec.name)}", '
+          '"${_escapeAppleScript(_buildShellCommand(spec))}")',
+        );
+      }
+    }
+    if (plan.open.isNotEmpty) _writeOpenTabs(buf, plan.open);
+    return buf.toString();
+  }
+
+  void _writeOpenTabs(StringBuffer buf, List<TabSpec> tabs) {
+    buf
       ..writeln('tell application "iTerm2"')
       ..writeln('  if (count of windows) = 0 then')
       ..writeln('    create window with default profile')
       ..writeln('  end if')
       ..writeln('  tell current window');
-
     for (final tab in tabs) {
-      final cmd = _buildShellCommand(tab);
       buf
         ..writeln('    set newTab to (create tab with default profile)')
         ..writeln('    tell current session of newTab')
         ..writeln('      set name to "${_escapeAppleScript(tab.name)}"')
-        ..writeln('      write text "${_escapeAppleScript(cmd)}"')
+        ..writeln(
+          '      write text "${_escapeAppleScript(_buildShellCommand(tab))}"',
+        )
         ..writeln('    end tell');
     }
-
     buf
       ..writeln('  end tell')
       ..writeln('end tell');
-    return buf.toString();
   }
 
-  String _buildShellCommand(TabSpec tab) {
-    final parts = <String>[];
-    if (tab.rgb != null) {
-      parts.add(tab.rgb!.toOsc6ShellPrintf());
+  String _buildShellCommand(TabSpec tab) => [
+    if (tab.rgb != null) tab.rgb!.toOsc6ShellPrintf(),
+    'cd ${_shellQuote(tab.workspace)}',
+    '${_shellQuote(jetskiBinary)} --dangerously-skip-permissions '
+        '--conversation=${_shellQuote(tab.conversationId)}',
+  ].join(' && ');
+
+  /// Takes snapshots every [interval] so the manifest tracks the open tabs.
+  ///
+  /// Only one loop runs per manifest: the loop records its pid in
+  /// [watchLockPath], and a second `watch` exits while that process lives.
+  /// Returns 0 after [maxIterations] snapshots (forever when null), or right
+  /// away when another loop holds the lock.
+  Future<int> watch({
+    required Duration interval,
+    required StringSink out,
+    required StringSink err,
+    int? maxIterations,
+  }) async {
+    if (!await _acquireWatchLock()) {
+      out.writeln('jtabs watch is already running.');
+      return 0;
     }
-    parts
-      ..add('cd ${_shellQuote(tab.workspace)}')
-      ..add(
-        '${_shellQuote(jetskiBinary)} --dangerously-skip-permissions '
-        '--conversation ${_shellQuote(tab.conversationId)}',
-      );
-    return parts.join(' && ');
+    for (var i = 0; maxIterations == null || i < maxIterations; i++) {
+      await sleep(interval);
+      try {
+        final before = _readManifestText();
+        final saved = await snapshot(liveOnly: true);
+        if (_readManifestText() != before) {
+          out.writeln('Saved ${saved.length} tab(s) to $manifestPath.');
+        }
+      } on Exception catch (e) {
+        err.writeln('jtabs watch: snapshot failed: $e');
+      }
+    }
+    return 0;
+  }
+
+  String? _readManifestText() {
+    final file = fs.file(manifestPath);
+    return file.existsSync() ? file.readAsStringSync() : null;
+  }
+
+  Future<bool> _acquireWatchLock() async {
+    final lock = fs.file(watchLockPath);
+    if (lock.existsSync()) {
+      final owner = int.tryParse(lock.readAsStringSync().trim());
+      if (owner != null && owner != selfPid && await _isWatcher(owner)) {
+        return false;
+      }
+      lock.deleteSync();
+    }
+    lock.parent.createSync(recursive: true);
+    try {
+      lock.createSync(exclusive: true);
+    } on FileSystemException {
+      return false;
+    }
+    lock.writeAsStringSync('$selfPid\n');
+    return true;
+  }
+
+  Future<bool> _isWatcher(int pid) async {
+    final res = await runner('ps', ['-p', '$pid', '-o', 'command=']);
+    if (res.exitCode != 0) return false;
+    final command = res.stdout as String;
+    return command.contains('jtabs') || command.contains('jetski_tabs');
   }
 }
+
+/// Titles iTerm2 shows for a session the user hasn't named: the job it runs.
+const _jobTitles = {
+  '',
+  'cd',
+  'jetski',
+  'jetskic',
+  'zsh',
+  'bash',
+  'sh',
+  'login',
+};
+
+bool _isJobTitle(String title) {
+  final t = title.trim();
+  return _jobTitles.contains(t.startsWith('-') ? t.substring(1) : t);
+}
+
+String _defaultItermSqlitePath(String home) => p.join(
+  home,
+  'Library',
+  'Application Support',
+  'iTerm2',
+  'SavedState',
+  'restorable-state.sqlite',
+);
+
+/// AppleScript handler that types a command into the session on a tty.
+const _resumeInTtyHandler = '''
+on resumeInTty(targetTty, tabName, shellCommand)
+  tell application "iTerm2"
+    repeat with w in windows
+      repeat with t in tabs of w
+        repeat with s in sessions of t
+          if (tty of s) is targetTty then
+            tell s
+              set name to tabName
+              write text shellCommand
+            end tell
+            return
+          end if
+        end repeat
+      end repeat
+    end repeat
+  end tell
+end resumeInTty
+''';
 
 String _shellQuote(String value) => "'${value.replaceAll("'", r"'\''")}'";
 
@@ -538,13 +505,14 @@ Future<int> runJetskiTabsCli(
   final manager = SessionManager(
     fs: fs,
     manifestPath: opts.option('manifest')!,
+    historyPath: opts.option('history')!,
     runner: runner,
   );
 
   return _dispatchCommand(
     command: command,
     rest: opts.rest.skip(1).toList(),
-    historyPath: opts.option('history')!,
+    interval: opts.option('interval')!,
     manager: manager,
     out: stdoutSink,
     err: stderrSink,
@@ -563,18 +531,23 @@ ArgParser _buildCliParser(String home) => ArgParser()
     defaultsTo: p.join(home, '.gemini', 'jetski', 'cli', 'history.jsonl'),
     help: 'Path to Jetski CLI history.jsonl.',
   )
+  ..addOption(
+    'interval',
+    defaultsTo: '300',
+    help: 'Seconds between snapshots for `watch`.',
+  )
   ..addFlag('help', abbr: 'h', negatable: false, help: 'Show usage.');
 
 String _usageText(ArgParser parser) =>
-    'Usage: dart run bin/jetski_tabs.dart <restore|snapshot|list|color> '
-    '[options]\n'
+    'Usage: dart run bin/jetski_tabs.dart '
+    '<restore|snapshot|watch|list|color> [options]\n'
     'Colors: ${RgbColor.palette.keys.join(', ')}\n\n'
     '${parser.usage}';
 
 Future<int> _dispatchCommand({
   required String command,
   required List<String> rest,
-  required String historyPath,
+  required String interval,
   required SessionManager manager,
   required StringSink out,
   required StringSink err,
@@ -583,14 +556,17 @@ Future<int> _dispatchCommand({
     case 'list':
       return _runList(manager, out);
     case 'snapshot':
-      return _runSnapshot(manager, historyPath, out);
+      return _runSnapshot(manager, out);
     case 'restore':
       return _runRestore(manager, out);
+    case 'watch':
+      return _runWatch(manager, interval, out, err);
     case 'color':
       return _runColor(rest, out, err);
     default:
       err.writeln(
-        'Unknown subcommand "$command". Expected restore|snapshot|list|color.',
+        'Unknown subcommand "$command". '
+        'Expected restore|snapshot|watch|list|color.',
       );
       return 64;
   }
@@ -611,28 +587,47 @@ int _runList(SessionManager manager, StringSink out) {
   return 0;
 }
 
-Future<int> _runSnapshot(
-  SessionManager manager,
-  String historyPath,
-  StringSink out,
-) async {
-  final saved = await manager.snapshot(
-    historyPath: historyPath,
-    now: DateTime.now(),
-  );
+Future<int> _runSnapshot(SessionManager manager, StringSink out) async {
+  final saved = await manager.snapshot();
   out.writeln('Saved ${saved.length} tab(s) to ${manager.manifestPath}.');
   return 0;
 }
 
 Future<int> _runRestore(SessionManager manager, StringSink out) async {
-  final restored = await manager.restore();
-  out.writeln(
-    restored.isEmpty
-        ? 'All saved Mayor tabs are already open.'
-        : 'Restored ${restored.length} iTerm2 tab(s): '
-              '${restored.map((t) => t.name).join(', ')}.',
-  );
+  final plan = await manager.restore();
+  if (plan.reuse.isEmpty && plan.open.isEmpty) {
+    out.writeln('All saved Mayor tabs are already open.');
+    return 0;
+  }
+  String names(Iterable<TabSpec> tabs) => tabs.map((t) => t.name).join(', ');
+  if (plan.reuse.isNotEmpty) {
+    out.writeln(
+      'Resumed ${plan.reuse.length} tab(s) in place: '
+      '${names(plan.reuse.map((r) => r.$2))}.',
+    );
+  }
+  if (plan.open.isNotEmpty) {
+    out.writeln('Opened ${plan.open.length} new tab(s): ${names(plan.open)}.');
+  }
   return 0;
+}
+
+Future<int> _runWatch(
+  SessionManager manager,
+  String rawInterval,
+  StringSink out,
+  StringSink err,
+) {
+  final seconds = int.tryParse(rawInterval);
+  if (seconds == null || seconds <= 0) {
+    err.writeln('--interval must be a positive number of seconds.');
+    return Future.value(64);
+  }
+  return manager.watch(
+    interval: Duration(seconds: seconds),
+    out: out,
+    err: err,
+  );
 }
 
 int _runColor(List<String> rest, StringSink out, StringSink err) {
