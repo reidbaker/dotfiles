@@ -10,6 +10,7 @@
     },
     "mayor-worker-prs",
     "pr-triage",
+    "repo-health-audit",
     "review-value-audit"
   ]
 }
