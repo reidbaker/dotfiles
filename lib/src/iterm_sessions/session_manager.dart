@@ -6,6 +6,7 @@ import 'package:dotfiles/src/iterm_sessions/history.dart';
 import 'package:dotfiles/src/iterm_sessions/iterm_state_reader.dart';
 import 'package:dotfiles/src/iterm_sessions/live_tabs.dart';
 import 'package:dotfiles/src/iterm_sessions/models.dart';
+import 'package:dotfiles/src/iterm_sessions/process_lock.dart';
 import 'package:dotfiles/src/iterm_sessions/process_table.dart' show isJobTitle;
 import 'package:dotfiles/src/iterm_sessions/restore_planner.dart';
 import 'package:file/file.dart';
@@ -82,10 +83,12 @@ class SessionManager {
     Future<void> Function(Duration)? sleep,
     this.settleAttempts = 3,
     this.settleDelay = const Duration(seconds: 2),
+    bool Function(String path)? tryLock,
   }) : runner = runner ?? Process.run,
        clock = clock ?? DateTime.now,
        selfPid = selfPid ?? pid,
-       sleep = sleep ?? Future<void>.delayed;
+       sleep = sleep ?? Future<void>.delayed,
+       tryLock = tryLock ?? tryHoldExclusiveLock;
 
   final FileSystem fs;
   final String manifestPath;
@@ -98,6 +101,9 @@ class SessionManager {
   final DateTime Function() clock;
   final int selfPid;
   final Future<void> Function(Duration) sleep;
+
+  /// Takes the lock that keeps a second `watch` loop from running.
+  final bool Function(String path) tryLock;
 
   /// How many times `restore` re-reads the tabs while some are busy and a
   /// saved tab has no match. Right after login, restored tabs may still be
@@ -392,7 +398,8 @@ class SessionManager {
   /// Nothing is written while no tab runs `jetski`.
   ///
   /// Only one loop runs per manifest: the loop records its pid in
-  /// [watchLockPath], and a second `watch` exits while that process lives.
+  /// [watchLockPath] (an OS lock released when the process exits), and a second
+  /// `watch` exits while the first runs.
   /// Returns 0 after [maxIterations] snapshots (forever when null), or right
   /// away when another loop holds the lock.
   Future<int> watch({
@@ -401,7 +408,7 @@ class SessionManager {
     required StringSink err,
     int? maxIterations,
   }) async {
-    if (!await _acquireWatchLock()) {
+    if (!tryLock(watchLockPath)) {
       out.writeln('jtabs watch is already running.');
       return 0;
     }
@@ -439,38 +446,6 @@ class SessionManager {
     }
     final tabs = [...live, ...kept];
     return saveManifest(tabs) ? tabs : null;
-  }
-
-  Future<bool> _acquireWatchLock() async {
-    final lock = fs.file(watchLockPath);
-    if (lock.existsSync()) {
-      final owner = int.tryParse(lock.readAsStringSync().trim());
-      if (owner != null && owner != selfPid && await _isWatcher(owner)) {
-        return false;
-      }
-      // Rename rather than delete so that of two loops that both found the
-      // lock stale, only one moves it and continues.
-      try {
-        lock.renameSync('$watchLockPath.stale');
-      } on FileSystemException {
-        return false;
-      }
-    }
-    lock.parent.createSync(recursive: true);
-    try {
-      lock.createSync(exclusive: true);
-    } on FileSystemException {
-      return false;
-    }
-    lock.writeAsStringSync('$selfPid\n');
-    return true;
-  }
-
-  Future<bool> _isWatcher(int pid) async {
-    final res = await runner('ps', ['-p', '$pid', '-o', 'command=']);
-    if (res.exitCode != 0) return false;
-    final command = res.stdout as String;
-    return command.contains('jtabs') || command.contains('jetski_tabs');
   }
 }
 

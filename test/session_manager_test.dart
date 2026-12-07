@@ -80,6 +80,7 @@ String historyLine(String cid, String workspace, DateTime at) =>
 
 late MemoryFileSystem fs;
 late List<Duration> sleeps;
+late Set<String> foreignLocks;
 
 SessionManager managerFor(
   Future<ProcessResult> Function(String, List<String>) runner, {
@@ -92,6 +93,7 @@ SessionManager managerFor(
   clock: () => now,
   selfPid: selfPid,
   sleep: (d) async => sleeps.add(d),
+  tryLock: (path) => !foreignLocks.contains(path),
 );
 
 Future<ProcessResult> noopRunner(String exe, List<String> args) async =>
@@ -101,6 +103,7 @@ void main() {
   setUp(() {
     fs = MemoryFileSystem();
     sleeps = [];
+    foreignLocks = {};
   });
 
   _parsingTests();
@@ -494,6 +497,38 @@ void _snapshotTests() {
       expect(resumeCalls(rebooted.restoreScripts.single), hasLength(7));
     });
 
+    test('a plain jetski outside iTerm2 competes for conversations in its '
+        'folder', () async {
+      // The tab's jetski has no prompt yet; the conversation that began
+      // after both started may belong to either process.
+      history.writeAsStringSync(
+        historyLine(
+          'f00dcafe-0000-0000-0000-000000000000',
+          scratch,
+          now.subtract(const Duration(minutes: 1)),
+        ),
+      );
+      final mac = FakeMac(
+        [
+          FakeTab(
+            tty: 'ttys002',
+            cwd: scratch,
+            name: 'Mayor',
+            jetskiArgs: '',
+            jetskiElapsed: '10:00',
+          ),
+        ],
+        extraPsRows: [
+          '900 1 ?? S 05:00 /usr/local/bin/jetski --dangerously-skip-permissions',
+        ],
+        extraCwds: {900: scratch},
+      );
+
+      final saved = await managerFor(mac.run).snapshot();
+
+      expect(saved, isEmpty);
+    });
+
     test('keeps saved names when iTerm2 shows only the job name', () async {
       history.writeAsStringSync(historyLine(cidDevconfig, devconfig, now));
       final mac = FakeMac([
@@ -679,7 +714,6 @@ void _watchAndCliTests() {
       expect(sleeps, [const Duration(minutes: 5), const Duration(minutes: 5)]);
       expect(manager.loadManifest(), hasLength(7));
       expect('Saved 7 tab(s)'.allMatches(out.toString()), hasLength(1));
-      expect(fs.file(manager.watchLockPath).readAsStringSync().trim(), '99999');
     });
 
     test('keeps a saved tab that is not running for '
@@ -714,11 +748,8 @@ void _watchAndCliTests() {
     });
 
     test('exits when another watch loop holds the lock', () async {
-      final mac = FakeMac([])..commandsByPid[321] = '$home/bin/jtabs watch';
-      final manager = managerFor(mac.run);
-      fs.file(manager.watchLockPath)
-        ..createSync(recursive: true)
-        ..writeAsStringSync('321\n');
+      final manager = managerFor(FakeMac([]).run);
+      foreignLocks.add(manager.watchLockPath);
       final out = StringBuffer();
 
       final code = await manager.watch(
@@ -733,22 +764,33 @@ void _watchAndCliTests() {
       expect(sleeps, isEmpty);
     });
 
-    test('takes over a lock left by a dead process', () async {
-      final mac = FakeMac([])..commandsByPid[321] = '/usr/bin/vim';
-      final manager = managerFor(mac.run);
-      fs.file(manager.watchLockPath)
-        ..createSync(recursive: true)
-        ..writeAsStringSync('321\n');
+    test('the OS lock excludes another process until it exits', () async {
+      final dir = Directory.systemTemp.createTempSync('jtabs_lock_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final path = '${dir.path}/watch.pid';
+      final holder = await Process.start(Platform.resolvedExecutable, [
+        'test/support/hold_lock.dart',
+        path,
+      ]);
+      final ready = await holder.stdout
+          .transform(const SystemEncoding().decoder)
+          .first;
+      expect(ready.trim(), 'locked');
 
-      await manager.watch(
-        interval: const Duration(minutes: 5),
-        out: StringBuffer(),
-        err: StringBuffer(),
-        maxIterations: 1,
-      );
+      // Run the check in another process too: locks are per process.
+      Future<String> tryFromChild() async {
+        final res = await Process.run(Platform.resolvedExecutable, [
+          'test/support/hold_lock.dart',
+          path,
+          '--try',
+        ]);
+        return (res.stdout as String).trim();
+      }
 
-      expect(fs.file(manager.watchLockPath).readAsStringSync().trim(), '99999');
-      expect(sleeps, hasLength(1));
+      expect(await tryFromChild(), 'busy');
+      holder.kill();
+      await holder.exitCode;
+      expect(await tryFromChild(), 'locked');
     });
   });
 

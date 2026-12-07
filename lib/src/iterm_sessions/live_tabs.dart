@@ -162,9 +162,11 @@ class LiveTabReader {
         _classify(ps.where((e) => e.tty == tty).toList(), byPid, ignorable),
     ];
     final cwds = await _readCwds([
-      for (final c in classified) ?(c.jetski ?? c.shell)?.pid,
+      for (final c in classified) ?c.shell?.pid,
+      for (final e in ps)
+        if (e.isJetski) e.pid,
     ]);
-    final plain = _resolvePlain(ps, classified, cwds);
+    final plain = _resolvePlain(ps, cwds);
 
     return [
       for (final (i, (tty, name)) in sessions.indexed)
@@ -201,15 +203,13 @@ class LiveTabReader {
     );
   }
 
-  Map<int, String> _resolvePlain(
-    List<PsEntry> ps,
-    List<_TtyState> classified,
-    Map<int, String> cwds,
-  ) {
+  /// Resolves every plain `jetski`, in iTerm2 or not, so that one outside a
+  /// tab competes for conversations in its folder instead of losing them.
+  Map<int, String> _resolvePlain(List<PsEntry> ps, Map<int, String> cwds) {
     final nowMs = clock().millisecondsSinceEpoch;
     final plain = <PlainJetski>[
-      for (final c in classified)
-        if (c.jetski case final j? when j.conversationId == null)
+      for (final j in ps)
+        if (j.isJetski && j.conversationId == null)
           if (cwds[j.pid] case final cwd?)
             PlainJetski(
               pid: j.pid,

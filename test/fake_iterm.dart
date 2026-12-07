@@ -74,6 +74,7 @@ class FakeMac {
     this.extraPsRows = const [],
     this.itermRunning = true,
     this.itermQueryFails = false,
+    this.extraCwds = const {},
   });
 
   final List<FakeTab> tabs;
@@ -82,6 +83,9 @@ class FakeMac {
 
   /// Makes the session query fail, as when Automation access is denied.
   bool itermQueryFails;
+
+  /// Working folders of pids in [extraPsRows].
+  final Map<int, String> extraCwds;
 
   /// AppleScript passed to `osascript` that types into or opens tabs.
   final List<String> restoreScripts = [];
@@ -127,7 +131,7 @@ class FakeMac {
   }
 
   ProcessResult _lsof(String pidList) {
-    final cwds = {for (final t in tabs) ...t.cwds()};
+    final cwds = {for (final t in tabs) ...t.cwds(), ...extraCwds};
     final buf = StringBuffer();
     for (final pid in pidList.split(',').map(int.parse)) {
       final cwd = cwds[pid];

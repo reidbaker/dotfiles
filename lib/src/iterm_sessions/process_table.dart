@@ -43,9 +43,10 @@ class PsEntry {
 
   bool get isLogin => executableName == 'login';
 
-  /// Whether this process runs the `jtabs` CLI (compiled or `dart run`).
+  /// Whether this process runs the `jtabs` CLI: the compiled `jtabs`
+  /// executable, or `dart` running `jetski_tabs.dart`.
   bool get isJtabs =>
-      command.contains('jtabs') || command.contains('jetski_tabs');
+      executableName == 'jtabs' || command.contains('jetski_tabs.dart');
 
   /// The conversation named on a Jetski command line, if any.
   String? get conversationId =>
