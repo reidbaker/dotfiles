@@ -20,6 +20,7 @@
     "review-before-ready.md",
     "quota-and-fan-out.md",
     "cross-machine-sync.md",
-    "naming-people.md"
+    "naming-people.md",
+    "behavior-changing-prs.md"
   ]
 }

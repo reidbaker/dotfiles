@@ -111,6 +111,7 @@ enum WriteAction {
   addCpBetaLabel('add-cp-beta-label', 'PR number'),
   addCpReviewLabel('add-cp-review-label', 'PR number'),
   commentGcbrun('comment-gcbrun', 'PR number'),
+  addSelfReviewer('add-self-reviewer', 'PR number'),
   approveForkRuns('approve-fork-runs', 'head SHA');
 
   const WriteAction(this.command, this.target);
@@ -142,6 +143,7 @@ Future<List<List<String>>> planWrite(
   if (args.length != 4 || !isGitHubLogin(args[0])) {
     throw GhAsException(writeUsage);
   }
+  final login = args[0];
   final action = WriteAction.values
       .where((a) => a.command == args[1])
       .firstOrNull;
@@ -177,6 +179,9 @@ Future<List<List<String>>> planWrite(
     WriteAction.addCpReviewLabel => _addLabel(repo, target, 'cp: review'),
     WriteAction.commentGcbrun => [
       [...post, 'repos/$repo/issues/$target/comments', '-f', 'body=/gcbrun'],
+    ],
+    WriteAction.addSelfReviewer => [
+      ['pr', 'edit', target, '-R', repo, '--add-reviewer', login],
     ],
     WriteAction.approveForkRuns => [
       for (final id in await _forkRunsAwaitingApproval(repo, target, runner))
