@@ -6,6 +6,7 @@ import 'package:dotfiles/src/iterm_sessions/history.dart';
 import 'package:dotfiles/src/iterm_sessions/iterm_state_reader.dart';
 import 'package:dotfiles/src/iterm_sessions/live_tabs.dart';
 import 'package:dotfiles/src/iterm_sessions/models.dart';
+import 'package:dotfiles/src/iterm_sessions/process_table.dart' show isJobTitle;
 import 'package:dotfiles/src/iterm_sessions/restore_planner.dart';
 import 'package:file/file.dart';
 import 'package:path/path.dart' as p;
@@ -104,6 +105,9 @@ class SessionManager {
   final int settleAttempts;
   final Duration settleDelay;
 
+  /// Snapshots in a row a saved tab may be missing before `watch` drops it.
+  static const watchGraceSnapshots = 3;
+
   /// File that records the pid of the running `watch` loop.
   String get watchLockPath => '$manifestPath.watch.pid';
 
@@ -116,27 +120,45 @@ class SessionManager {
   );
 
   /// Persists [tabs] to [manifestPath]. Returns false when the file already
-  /// held the same content.
+  /// held the same content. Before replacing a manifest, copies it to
+  /// [backupPath].
   bool saveManifest(List<TabSpec> tabs) {
     final file = fs.file(manifestPath);
     final payload = {'tabs': tabs.map((t) => t.toJson()).toList()};
     final text = '${const JsonEncoder.withIndent('  ').convert(payload)}\n';
-    if (file.existsSync() && file.readAsStringSync() == text) return false;
+    final previous = _readManifestText();
+    if (previous == text) return false;
     file.parent.createSync(recursive: true);
+    if (previous != null) fs.file(backupPath).writeAsStringSync(previous);
     file.writeAsStringSync(text);
     return true;
   }
 
+  /// Copy of the manifest as it was before the last change.
+  String get backupPath => '$manifestPath.bak';
+
   /// Reads saved [TabSpec] entries from [manifestPath].
+  ///
+  /// Returns an empty list if the file doesn't exist, and throws a
+  /// [FormatException] if its content isn't a valid manifest.
   List<TabSpec> loadManifest() {
+    final text = _readManifestText();
+    if (text == null) return const [];
+    try {
+      final decoded = jsonDecode(text) as Map<String, dynamic>;
+      final rawTabs = decoded['tabs'] as List<dynamic>? ?? const [];
+      return rawTabs
+          .whereType<Map<String, dynamic>>()
+          .map(TabSpec.fromJson)
+          .toList();
+    } on TypeError catch (e) {
+      throw FormatException('Invalid manifest $manifestPath: $e');
+    }
+  }
+
+  String? _readManifestText() {
     final file = fs.file(manifestPath);
-    if (!file.existsSync()) return const [];
-    final decoded = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
-    final rawTabs = decoded['tabs'] as List<dynamic>? ?? const [];
-    return rawTabs
-        .whereType<Map<String, dynamic>>()
-        .map(TabSpec.fromJson)
-        .toList();
+    return file.existsSync() ? file.readAsStringSync() : null;
   }
 
   /// Conversation ids named by running `jetski --conversation` processes.
@@ -144,41 +166,43 @@ class SessionManager {
     for (final e in await _reader.readProcesses()) ?e.conversationId,
   };
 
-  /// Captures active Jetski conversations in exact iTerm2 tab order (along with
-  /// any custom UI tab colors in `restorable-state.sqlite`) and updates
+  /// Captures the iTerm2 tabs that run `jetski`, in tab order (along with
+  /// any custom UI tab colors in `restorable-state.sqlite`), and saves them to
   /// [manifestPath].
   ///
-  /// With [liveOnly], only tabs that run `jetski` count, and the manifest is
-  /// left alone when none do. `watch` uses this so that a snapshot taken
-  /// before `restore` has run never replaces the saved tabs.
+  /// When no tab runs `jetski`, the manifest is left alone, so a snapshot
+  /// taken after a reboot but before `restore` never replaces the saved tabs.
+  /// With [historyFallback], it instead saves running `jetski` processes, or
+  /// conversations active in history within [maxAge].
   Future<List<TabSpec>> snapshot({
     String? itermSqlitePath,
+    bool historyFallback = false,
     Duration maxAge = const Duration(hours: 24),
-    bool liveOnly = false,
   }) async {
-    final existingById = {
-      for (final tab in loadManifest()) tab.conversationId: tab,
-    };
-    final summaries = summarizeHistory(fs: fs, historyPath: historyPath);
-
-    final liveSpecs = await _snapshotFromLiveTabs(
-      existingById: existingById,
-      summaries: summaries,
-      itermSqlitePath: itermSqlitePath,
-    );
-    if (liveSpecs.isNotEmpty || liveOnly) {
-      if (liveSpecs.isNotEmpty) saveManifest(liveSpecs);
+    final liveSpecs = await _liveSpecs(itermSqlitePath: itermSqlitePath);
+    if (liveSpecs.isNotEmpty) {
+      saveManifest(liveSpecs);
       return liveSpecs;
     }
+    if (!historyFallback) return const [];
 
     final fallbackSpecs = await _snapshotFromProcessesOrHistory(
-      existingById: existingById,
-      summaries: summaries,
+      existingById: {for (final tab in loadManifest()) tab.conversationId: tab},
+      summaries: summarizeHistory(fs: fs, historyPath: historyPath),
       maxAge: maxAge,
     );
     if (fallbackSpecs.isNotEmpty) saveManifest(fallbackSpecs);
     return fallbackSpecs;
   }
+
+  Future<List<TabSpec>> _liveSpecs({String? itermSqlitePath}) =>
+      _snapshotFromLiveTabs(
+        existingById: {
+          for (final tab in loadManifest()) tab.conversationId: tab,
+        },
+        summaries: summarizeHistory(fs: fs, historyPath: historyPath),
+        itermSqlitePath: itermSqlitePath,
+      );
 
   Future<List<TabSpec>> _snapshotFromLiveTabs({
     required Map<String, TabSpec> existingById,
@@ -224,7 +248,7 @@ class SessionManager {
           firstPrompt: info?.firstPrompt ?? '',
         );
     return TabSpec(
-      name: _isJobTitle(tab.name) ? fallback.name : tab.name,
+      name: isJobTitle(tab.name) ? fallback.name : tab.name,
       workspace: workspace,
       conversationId: tab.conversationId!,
       colorName: fallback.colorName,
@@ -247,13 +271,13 @@ class SessionManager {
             maxAge: maxAge,
           ).map((s) => s.conversationId).toSet();
 
-    final specs = <TabSpec>[];
+    // Saved tabs keep their manifest order; new ones follow.
+    final specs = [
+      for (final saved in existingById.values)
+        if (targetIds.contains(saved.conversationId)) saved,
+    ];
     for (final cid in targetIds) {
-      final existing = existingById[cid];
-      if (existing != null) {
-        specs.add(existing);
-        continue;
-      }
+      if (existingById.containsKey(cid)) continue;
       final info = summaries[cid];
       if (info == null) continue;
       specs.add(
@@ -353,13 +377,19 @@ class SessionManager {
   }
 
   String _buildShellCommand(TabSpec tab) => [
-    if (tab.rgb != null) tab.rgb!.toOsc6ShellPrintf(),
+    ?tab.rgb?.toOsc6ShellPrintf(),
     'cd ${_shellQuote(tab.workspace)}',
     '${_shellQuote(jetskiBinary)} --dangerously-skip-permissions '
         '--conversation=${_shellQuote(tab.conversationId)}',
   ].join(' && ');
 
   /// Takes snapshots every [interval] so the manifest tracks the open tabs.
+  ///
+  /// Each snapshot saves the tabs that run `jetski`, in tab order. A saved
+  /// tab that is not running stays in the manifest, after the running ones,
+  /// until it has been missing from [watchGraceSnapshots] snapshots in a row,
+  /// so a conversation that is restarting or not yet resumed is not lost.
+  /// Nothing is written while no tab runs `jetski`.
   ///
   /// Only one loop runs per manifest: the loop records its pid in
   /// [watchLockPath], and a second `watch` exits while that process lives.
@@ -375,12 +405,12 @@ class SessionManager {
       out.writeln('jtabs watch is already running.');
       return 0;
     }
+    final misses = <String, int>{};
     for (var i = 0; maxIterations == null || i < maxIterations; i++) {
       await sleep(interval);
       try {
-        final before = _readManifestText();
-        final saved = await snapshot(liveOnly: true);
-        if (_readManifestText() != before) {
+        final saved = await _watchSnapshot(misses);
+        if (saved != null) {
           out.writeln('Saved ${saved.length} tab(s) to $manifestPath.');
         }
       } on Exception catch (e) {
@@ -390,9 +420,25 @@ class SessionManager {
     return 0;
   }
 
-  String? _readManifestText() {
-    final file = fs.file(manifestPath);
-    return file.existsSync() ? file.readAsStringSync() : null;
+  /// Snapshots the live tabs, keeping recently missing saved tabs. Returns
+  /// the saved tabs, or null when the manifest did not change.
+  Future<List<TabSpec>?> _watchSnapshot(Map<String, int> misses) async {
+    final live = await _liveSpecs();
+    if (live.isEmpty) return null;
+    final liveIds = {for (final t in live) t.conversationId};
+    misses.removeWhere((cid, _) => liveIds.contains(cid));
+    final kept = <TabSpec>[];
+    for (final saved in loadManifest()) {
+      if (liveIds.contains(saved.conversationId)) continue;
+      final count = misses.update(
+        saved.conversationId,
+        (n) => n + 1,
+        ifAbsent: () => 1,
+      );
+      if (count < watchGraceSnapshots) kept.add(saved);
+    }
+    final tabs = [...live, ...kept];
+    return saveManifest(tabs) ? tabs : null;
   }
 
   Future<bool> _acquireWatchLock() async {
@@ -402,7 +448,13 @@ class SessionManager {
       if (owner != null && owner != selfPid && await _isWatcher(owner)) {
         return false;
       }
-      lock.deleteSync();
+      // Rename rather than delete so that of two loops that both found the
+      // lock stale, only one moves it and continues.
+      try {
+        lock.renameSync('$watchLockPath.stale');
+      } on FileSystemException {
+        return false;
+      }
     }
     lock.parent.createSync(recursive: true);
     try {
@@ -420,23 +472,6 @@ class SessionManager {
     final command = res.stdout as String;
     return command.contains('jtabs') || command.contains('jetski_tabs');
   }
-}
-
-/// Titles iTerm2 shows for a session the user hasn't named: the job it runs.
-const _jobTitles = {
-  '',
-  'cd',
-  'jetski',
-  'jetskic',
-  'zsh',
-  'bash',
-  'sh',
-  'login',
-};
-
-bool _isJobTitle(String title) {
-  final t = title.trim();
-  return _jobTitles.contains(t.startsWith('-') ? t.substring(1) : t);
 }
 
 String _defaultItermSqlitePath(String home) => p.join(
@@ -513,6 +548,7 @@ Future<int> runJetskiTabsCli(
     command: command,
     rest: opts.rest.skip(1).toList(),
     interval: opts.option('interval')!,
+    historyFallback: opts.flag('history-fallback'),
     manager: manager,
     out: stdoutSink,
     err: stderrSink,
@@ -536,6 +572,13 @@ ArgParser _buildCliParser(String home) => ArgParser()
     defaultsTo: '300',
     help: 'Seconds between snapshots for `watch`.',
   )
+  ..addFlag(
+    'history-fallback',
+    negatable: false,
+    help:
+        'For `snapshot`: when no tab runs jetski, save running jetski '
+        'processes or conversations from the last 24 hours of history.',
+  )
   ..addFlag('help', abbr: 'h', negatable: false, help: 'Show usage.');
 
 String _usageText(ArgParser parser) =>
@@ -548,6 +591,7 @@ Future<int> _dispatchCommand({
   required String command,
   required List<String> rest,
   required String interval,
+  required bool historyFallback,
   required SessionManager manager,
   required StringSink out,
   required StringSink err,
@@ -556,7 +600,7 @@ Future<int> _dispatchCommand({
     case 'list':
       return _runList(manager, out);
     case 'snapshot':
-      return _runSnapshot(manager, out);
+      return _runSnapshot(manager, out, historyFallback: historyFallback);
     case 'restore':
       return _runRestore(manager, out);
     case 'watch':
@@ -587,9 +631,17 @@ int _runList(SessionManager manager, StringSink out) {
   return 0;
 }
 
-Future<int> _runSnapshot(SessionManager manager, StringSink out) async {
-  final saved = await manager.snapshot();
-  out.writeln('Saved ${saved.length} tab(s) to ${manager.manifestPath}.');
+Future<int> _runSnapshot(
+  SessionManager manager,
+  StringSink out, {
+  required bool historyFallback,
+}) async {
+  final saved = await manager.snapshot(historyFallback: historyFallback);
+  out.writeln(
+    saved.isEmpty
+        ? 'No tab runs jetski; left ${manager.manifestPath} unchanged.'
+        : 'Saved ${saved.length} tab(s) to ${manager.manifestPath}.',
+  );
   return 0;
 }
 

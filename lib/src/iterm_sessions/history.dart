@@ -41,7 +41,7 @@ List<DiscoveredSession> discoverRecentSessions({
   required FileSystem fs,
   required String historyPath,
   required DateTime now,
-  Duration maxAge = const Duration(hours: 72),
+  required Duration maxAge,
 }) {
   final cutoffMs = now.subtract(maxAge).millisecondsSinceEpoch;
   return summarizeHistory(
@@ -63,8 +63,14 @@ DiscoveredSession? _parseHistoryLine(String line) {
   final cid = decoded['conversationId'];
   final ts = decoded['timestamp'];
   if (cid is! String || cid.isEmpty || ts is! int) return null;
-  final ws = decoded['workspace'] as String? ?? '';
-  final display = decoded['display'] as String? ?? '';
+  final ws = switch (decoded['workspace']) {
+    final String s => s,
+    _ => '',
+  };
+  final display = switch (decoded['display']) {
+    final String s => s,
+    _ => '',
+  };
   return DiscoveredSession(
     conversationId: cid,
     workspace: ws,

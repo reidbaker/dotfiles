@@ -35,17 +35,17 @@ class PsEntry {
   bool get isForeground => stat.contains('+');
 
   /// Basename of the executable without a login-shell `-` prefix.
-  String get executableName {
-    final first = command.split(RegExp(r'\s+')).first;
-    final name = p.basename(first);
-    return name.startsWith('-') ? name.substring(1) : name;
-  }
+  String get executableName => _jobName(command.split(RegExp(r'\s+')).first);
 
   bool get isJetski => executableName == 'jetski';
 
   bool get isShell => _shellNames.contains(executableName);
 
   bool get isLogin => executableName == 'login';
+
+  /// Whether this process runs the `jtabs` CLI (compiled or `dart run`).
+  bool get isJtabs =>
+      command.contains('jtabs') || command.contains('jetski_tabs');
 
   /// The conversation named on a Jetski command line, if any.
   String? get conversationId =>
@@ -55,6 +55,20 @@ class PsEntry {
 /// Extracts the `--conversation` value from a command line.
 String? conversationIdFromCommand(String command) =>
     _conversationFlag.firstMatch(command)?.group(1);
+
+String _jobName(String executable) {
+  final name = p.basename(executable.trim());
+  return name.startsWith('-') ? name.substring(1) : name;
+}
+
+/// Whether [title] is what iTerm2 shows for a session the user hasn't
+/// named: the job it runs, such as `-zsh`, `cd` or `jetskic`.
+bool isJobTitle(String title) {
+  final name = _jobName(title);
+  return name.isEmpty ||
+      _shellNames.contains(name) ||
+      const {'login', 'cd', 'jetski', 'jetskic'}.contains(name);
+}
 
 final _psLine = RegExp(r'^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$');
 
@@ -87,6 +101,7 @@ Duration? parseEtime(String raw) {
   final days = dash < 0 ? 0 : int.tryParse(raw.substring(0, dash));
   final parts = raw.substring(dash + 1).split(':').map(int.tryParse).toList();
   if (days == null || parts.length < 2 || parts.length > 3) return null;
+  if (dash >= 0 && parts.length != 3) return null;
   if (parts.contains(null)) return null;
   final values = parts.cast<int>();
   final hours = values.length == 3 ? values[0] : 0;

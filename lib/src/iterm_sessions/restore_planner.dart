@@ -1,3 +1,5 @@
+import 'package:path/path.dart' as p;
+
 import 'package:dotfiles/src/iterm_sessions/live_tabs.dart';
 import 'package:dotfiles/src/iterm_sessions/models.dart';
 
@@ -32,7 +34,8 @@ RestorePlan planRestore({
   required List<LiveTab> tabs,
   required Set<String> runningConversationIds,
 }) {
-  final running = {
+  // Conversations already running, plus those this plan has handed out.
+  final claimed = {
     ...runningConversationIds,
     for (final t in tabs) ?t.conversationId,
   };
@@ -42,12 +45,12 @@ RestorePlan planRestore({
   final alreadyRunning = <TabSpec>[];
 
   for (final spec in manifest) {
-    if (!running.add(spec.conversationId)) {
+    if (!claimed.add(spec.conversationId)) {
       alreadyRunning.add(spec);
       continue;
     }
     final match = free
-        .where((t) => t.cwd != null && samePath(t.cwd!, spec.workspace))
+        .where((t) => t.cwd != null && p.equals(t.cwd!, spec.workspace))
         .firstOrNull;
     if (match == null) {
       open.add(spec);
