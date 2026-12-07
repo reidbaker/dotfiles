@@ -9,6 +9,7 @@
 #   add-cp-beta-label    <owner/repo> <PR number>
 #   add-cp-review-label  <owner/repo> <PR number>
 #   comment-gcbrun       <owner/repo> <PR number>
+#   add-self-reviewer    <owner/repo> <PR number>
 #   approve-fork-runs    <owner/repo> <head SHA>
 #
 # Anything else is refused. See bin/gh_as.

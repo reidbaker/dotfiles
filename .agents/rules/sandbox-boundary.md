@@ -1,3 +1,7 @@
+---
+trigger: always_on
+---
+
 # Sandbox & Credential Boundary (`reidbaker` vs `reidbaker-agent`)
 
 - Agents operate as `reidbaker-agent` (default `~/.config/gh`) and do their repository checkout/PR work inside `~/reidbaker-agent-sandbox/`.

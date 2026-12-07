@@ -137,6 +137,15 @@ void _planWriteTests() {
       ]);
     });
 
+    test('add-self-reviewer adds only the login itself as reviewer', () async {
+      expect(await plan(['reidbaker', 'add-self-reviewer', 'o/r', '7']), [
+        ['pr', 'edit', '7', '-R', 'o/r', '--add-reviewer', 'reidbaker'],
+      ]);
+      expect(await plan(['other-user', 'add-self-reviewer', 'o/r', '42']), [
+        ['pr', 'edit', '42', '-R', 'o/r', '--add-reviewer', 'other-user'],
+      ]);
+    });
+
     test('approve-fork-runs approves only fork runs awaiting approval '
         'for the SHA', () async {
       Map<String, Object?> run(
@@ -205,6 +214,19 @@ void _planWriteTests() {
       'a shell metacharacter': ['reidbaker', 'add-cicd-label', 'o/r;x', '7'],
       'PR number 0': ['reidbaker', 'comment-gcbrun', 'o/r', '0'],
       'a non-numeric PR': ['reidbaker', 'comment-gcbrun', 'o/r', '7a'],
+      'extra reviewer for add-self-reviewer': [
+        'reidbaker',
+        'add-self-reviewer',
+        'o/r',
+        '7',
+        'someone-else',
+      ],
+      'non-numeric PR for add-self-reviewer': [
+        'reidbaker',
+        'add-self-reviewer',
+        'o/r',
+        'abc',
+      ],
       'a SHA where a PR is expected': [
         'reidbaker',
         'comment-gcbrun',
@@ -255,6 +277,7 @@ void _wrapperTests() {
             '[ "\$GH_TOKEN" = "$sentinelToken" ] && echo member',
         // Reads stdin, which must not swallow the next planned command.
         '"api --method"': 'cat >/dev/null; [ "\$GH_TOKEN" = "$sentinelToken" ]',
+        '"pr edit"': 'cat >/dev/null; [ "\$GH_TOKEN" = "$sentinelToken" ]',
         '"api --paginate"':
             'echo \'${jsonEncode([
               {
@@ -381,6 +404,20 @@ void _wrapperTests() {
           '-f labels[]=CICD';
       expect(fakeGhCalls(dir).last, 'token=yes $label');
       expect(res.stdout, 'done: gh $label\n');
+    });
+
+    test('gh_write_as add-self-reviewer runs pr edit with the token', () async {
+      final res = await run('gh_write_as', [
+        'reidbaker',
+        'add-self-reviewer',
+        'o/r',
+        '7',
+      ]);
+      expect(res.exitCode, 0, reason: '${res.stderr}');
+      expectNoToken(dir, res);
+      const cmd = 'pr edit 7 -R o/r --add-reviewer reidbaker';
+      expect(fakeGhCalls(dir).last, 'token=yes $cmd');
+      expect(res.stdout, 'done: gh $cmd\n');
     });
 
     test('gh_write_as lists runs as the active account and approves them '
