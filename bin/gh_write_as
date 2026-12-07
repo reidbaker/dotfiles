@@ -5,6 +5,9 @@
 # Usage: gh_write_as <login> <action> <owner/repo> <target>
 #   add-cicd-label       <owner/repo> <PR number>
 #   add-autosubmit-label <owner/repo> <PR number>
+#   add-cp-stable-label  <owner/repo> <PR number>
+#   add-cp-beta-label    <owner/repo> <PR number>
+#   add-cp-review-label  <owner/repo> <PR number>
 #   comment-gcbrun       <owner/repo> <PR number>
 #   approve-fork-runs    <owner/repo> <head SHA>
 #

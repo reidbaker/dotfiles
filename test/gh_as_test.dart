@@ -119,6 +119,18 @@ void _planWriteTests() {
       ]);
     });
 
+    for (final (action, label) in [
+      ('add-cp-stable-label', 'cp: stable'),
+      ('add-cp-beta-label', 'cp: beta'),
+      ('add-cp-review-label', 'cp: review'),
+    ]) {
+      test('$action adds exactly the $label label', () async {
+        expect(await plan(['reidbaker', action, 'o/r', '7']), [
+          [...post, 'repos/o/r/issues/7/labels', '-f', 'labels[]=$label'],
+        ]);
+      });
+    }
+
     test('comment-gcbrun comments exactly /gcbrun', () async {
       expect(await plan(['reidbaker', 'comment-gcbrun', 'o/r', '7']), [
         [...post, 'repos/o/r/issues/7/comments', '-f', 'body=/gcbrun'],
