@@ -36,10 +36,14 @@ Future<void> main(List<String> args) async {
   final repo = opts.option('repo');
   final clone = opts.option('clone');
   final days = int.tryParse(opts.option('days')!);
-  if (repo == null || !repo.contains('/') || clone == null || days == null) {
+  if (repo == null ||
+      !repo.contains('/') ||
+      clone == null ||
+      days == null ||
+      days <= 0) {
     _usage(
       parser,
-      '--repo owner/name, --clone <path> and a numeric --days '
+      '--repo owner/name, --clone <path> and a positive --days '
       'are required.',
     );
     return;

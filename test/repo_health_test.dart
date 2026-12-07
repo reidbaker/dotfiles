@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dotfiles/src/pr_triage/github_fetcher.dart' show CommandRunner;
 import 'package:dotfiles/src/repo_health/repo_health_collector.dart';
 import 'package:dotfiles/src/repo_health/repo_health_stats.dart';
 import 'package:test/test.dart';
@@ -25,8 +26,13 @@ Map<String, Object?> _pr(
 };
 
 void main() {
+  _statsTests();
+  _collectorTests();
+}
+
+void _statsTests() {
   group('percentile', () {
-    test('median of odd and even lists', () {
+    test('median of odd and even lists (even takes the upper middle)', () {
       expect(median([3, 1, 2]), 2);
       expect(median([4, 1, 3, 2]), 3);
       expect(median(<num>[]), isNull);
@@ -46,6 +52,7 @@ void main() {
           (name: 'v0.3', date: DateTime.utc(2026, 11, 1)),
         ],
         now: _now,
+        baseTag: 'v0.3',
         unreleasedCommits: 4,
         oldestUnreleased: DateTime.utc(2026, 11, 11),
       );
@@ -58,7 +65,12 @@ void main() {
     });
 
     test('handles a repo with no tags', () {
-      final stats = ReleaseStats.from([], now: _now, unreleasedCommits: 0);
+      final stats = ReleaseStats.from(
+        [],
+        now: _now,
+        baseTag: null,
+        unreleasedCommits: 0,
+      );
 
       expect(stats.lastTag, isNull);
       expect(stats.daysSinceLast, isNull);
@@ -108,33 +120,61 @@ void main() {
       expect(stats.opened, 0);
       expect(stats.topReviewerShare, isNull);
     });
+
+    test('keeps bots out of reviewers and human authors', () {
+      final stats = PrStats.from([
+        _pr(
+          'app/dependabot',
+          '2026-11-02T00:00:00Z',
+          merged: '2026-11-03T00:00:00Z',
+          reviewers: ['gemini-code-assist', 'fluttergithubbot'],
+        ),
+        _pr(
+          'reid',
+          '2026-11-04T00:00:00Z',
+          merged: '2026-11-05T00:00:00Z',
+          reviewers: ['github-actions[bot]', 'pat'],
+        ),
+      ], since: since);
+
+      expect(stats.botAuthored, 1);
+      expect(stats.authors, {'reid': 1});
+      expect(stats.reviewers, {'pat': 1});
+      expect(stats.mergedWithoutReview, 1);
+      expect(stats.topReviewerShare, 0.5);
+    });
   });
 
   group('IssueStats', () {
     test('reports intake, backlog age and time to close', () {
-      final stats = IssueStats.from([
-        {
-          'author': {'login': 'reid'},
-          'createdAt': '2026-11-01T00:00:00Z',
-          'closedAt': '2026-11-03T00:00:00Z',
-          'state': 'CLOSED',
-        },
-        {
-          'author': {'login': 'user'},
-          'createdAt': '2026-11-10T00:00:00Z',
-          'closedAt': null,
-          'state': 'OPEN',
-        },
-        {
-          'author': {'login': 'reid'},
-          'createdAt': '2026-09-10T00:00:00Z',
-          'closedAt': null,
-          'state': 'OPEN',
-        },
-      ], since: DateTime.utc(2026, 10, 1));
+      final stats = IssueStats.from(
+        [
+          {
+            'author': {'login': 'reid'},
+            'createdAt': '2026-11-01T00:00:00Z',
+            'closedAt': '2026-11-03T00:00:00Z',
+          },
+          {
+            'author': {'login': 'user'},
+            'createdAt': '2026-11-10T00:00:00Z',
+            'closedAt': null,
+          },
+          {
+            'author': {'login': 'reid'},
+            'createdAt': '2026-09-10T00:00:00Z',
+            'closedAt': null,
+          },
+        ],
+        openIssues: [
+          {'createdAt': '2026-11-10T00:00:00Z'},
+          {'createdAt': '2026-09-10T00:00:00Z'},
+        ],
+        openNow: 7,
+        since: DateTime.utc(2026, 10, 1),
+      );
 
       expect(stats.opened, 2);
-      expect(stats.openNow, 2);
+      expect(stats.openNow, 7);
       expect(stats.openByMonth, {'2026-09': 1, '2026-11': 1});
       expect(stats.medianDaysToClose, 2);
       expect(stats.authors, {'reid': 1, 'user': 1});
@@ -142,24 +182,25 @@ void main() {
   });
 
   group('CiStats', () {
-    test('ignores unfinished runs and measures failures and duration', () {
+    Map<String, Object?> run(String conclusion, int minutes) => {
+      'conclusion': conclusion,
+      'createdAt': '2026-11-02T00:00:00Z',
+      'updatedAt': DateTime.utc(2026, 11, 2, 0, minutes).toIso8601String(),
+    };
+
+    test('counts timeouts as failures and ignores unfinished or cancelled', () {
       final stats = CiStats.from([
-        {
-          'conclusion': 'success',
-          'createdAt': '2026-11-02T00:00:00Z',
-          'updatedAt': '2026-11-02T00:10:00Z',
-        },
-        {
-          'conclusion': 'failure',
-          'createdAt': '2026-11-01T00:00:00Z',
-          'updatedAt': '2026-11-01T00:20:00Z',
-        },
+        run('success', 10),
+        run('failure', 20),
+        run('timed_out', 30),
+        run('cancelled', 1),
+        run('skipped', 0),
         {'conclusion': '', 'createdAt': '2026-11-03T00:00:00Z'},
       ]);
 
-      expect(stats.runs, 2);
-      expect(stats.failures, 1);
-      expect(stats.failureRate, 0.5);
+      expect(stats.runs, 3);
+      expect(stats.failures, 2);
+      expect(stats.failureRate, closeTo(2 / 3, 1e-9));
       expect(stats.medianMinutes, 20);
     });
   });
@@ -169,7 +210,9 @@ void main() {
     expect(coverageGatePattern.hasMatch('run: x --fail-under=80'), isTrue);
     expect(coverageGatePattern.hasMatch('run: dart test --coverage'), isFalse);
   });
+}
 
+void _collectorTests() {
   group('RepoHealthCollector', () {
     late Directory clone;
     late List<List<String>> calls;
@@ -186,52 +229,115 @@ void main() {
 
     tearDown(() => clone.deleteSync(recursive: true));
 
-    Future<ProcessResult> fake(String exe, List<String> args) async {
-      calls.add([exe, ...args]);
-      String out;
-      if (exe == 'git' && args.contains('for-each-ref')) {
-        out = 'v0.1 2026-10-01T00:00:00Z\nv0.2 2026-11-01T00:00:00Z\n';
-      } else if (exe == 'git') {
-        out = '2026-11-11T00:00:00Z\n2026-11-20T00:00:00Z\n';
-      } else if (args.first == 'pr') {
-        out = jsonEncode([
-          _pr(
-            'agent',
-            '2026-11-02T00:00:00Z',
-            merged: '2026-11-03T00:00:00Z',
-            reviewers: ['reid'],
-          ),
-        ]);
-      } else {
-        out = '[]';
-      }
-      return ProcessResult(0, 0, out, '');
-    }
+    CommandRunner fakeWith({int listSize = 1}) =>
+        _fakeRunner(calls, listSize: listSize);
 
-    test('collects every section with read-only list calls', () async {
+    test('collects every section with read-only calls', () async {
       final report = await RepoHealthCollector(
         repo: 'o/r',
         clonePath: clone.path,
-        runner: fake,
+        runner: fakeWith(),
         now: _now,
       ).collect(windowDays: 90, workflow: 'ci.yaml');
 
+      expect(report.releases.lastTag, 'v0.2');
+      expect(report.releases.daysSinceLast, 30);
       expect(report.releases.unreleasedCommits, 2);
       expect(report.releases.oldestUnreleasedDays, 20);
       expect(report.prs.reviewers, {'reid': 1});
+      expect(report.issues.openNow, 12);
+      expect(report.truncated, isEmpty);
       expect(report.coverageGates, [
         '.github/workflows/ci.yaml:4: min_coverage: 73',
       ]);
-      final ghCalls = calls.where((c) => c.first == 'gh');
-      expect(ghCalls.map((c) => c[2]), everyElement('list'));
+
+      final gh = calls.where((c) => c.first == 'gh').toList();
+      _expectReadOnlyGh(gh);
       expect(
-        ghCalls.firstWhere((c) => c[1] == 'run'),
+        gh.firstWhere((c) => c[1] == 'pr'),
+        containsAllInOrder(['--search', 'created:>=2026-09-02']),
+      );
+      expect(
+        gh.firstWhere((c) => c[1] == 'run'),
         containsAllInOrder(['--workflow', 'ci.yaml']),
       );
+      final gitSubcommands = calls
+          .where((c) => c.first == 'git')
+          .map((c) => c[3])
+          .toSet();
+      expect(gitSubcommands, {'for-each-ref', 'describe', 'log'});
       expect(
-        jsonDecode(jsonEncode(report.toJson())),
-        containsPair('repo', 'o/r'),
+        calls.firstWhere((c) => c.contains('log')),
+        containsAllInOrder(['--first-parent', 'v0.2..HEAD']),
       );
+    });
+
+    // Month-over-month diffs compare metrics.json field by field, so a
+    // renamed or removed field must fail here rather than read as "no
+    // change". Update the skill's diff guidance when this changes.
+    test('metrics.json schema is stable', () async {
+      final report = await RepoHealthCollector(
+        repo: 'o/r',
+        clonePath: clone.path,
+        runner: fakeWith(),
+        now: _now,
+      ).collect();
+
+      final json = report.toJson();
+      expect(json.keys.toList(), [
+        'repo',
+        'generated_at',
+        'window_days',
+        'truncated',
+        'releases',
+        'prs',
+        'issues',
+        'ci',
+        'coverage_gates',
+      ]);
+      expect((json['releases']! as Map).keys.toList(), [
+        'tag_count',
+        'last_tag',
+        'days_since_last',
+        'median_gap_days',
+        'unreleased_commits',
+        'oldest_unreleased_days',
+      ]);
+      expect((json['prs']! as Map).keys.toList(), [
+        'opened',
+        'merged',
+        'merged_without_review',
+        'bot_authored',
+        'authors',
+        'reviewers',
+        'top_reviewer_share',
+      ]);
+      expect((json['issues']! as Map).keys.toList(), [
+        'opened',
+        'open_now',
+        'open_by_month',
+        'median_days_to_close',
+        'p90_days_to_close',
+        'authors',
+      ]);
+      expect((json['ci']! as Map).keys.toList(), [
+        'runs',
+        'failures',
+        'failure_rate',
+        'median_minutes',
+        'oldest_run',
+      ]);
+    });
+
+    test('flags lists that hit the fetch limit', () async {
+      final report = await RepoHealthCollector(
+        repo: 'o/r',
+        clonePath: clone.path,
+        runner: fakeWith(listSize: kListLimit),
+        now: _now,
+      ).collect();
+
+      expect(report.truncated, ['prs']);
     });
 
     test('surfaces a failing command as RepoHealthException', () async {
@@ -244,5 +350,57 @@ void main() {
 
       expect(collector.collect(), throwsA(isA<RepoHealthException>()));
     });
+
+    test('wraps a missing executable as RepoHealthException', () async {
+      final collector = RepoHealthCollector(
+        repo: 'o/r',
+        clonePath: clone.path,
+        runner: (exe, args) async => throw ProcessException(exe, args, 'nope'),
+        now: _now,
+      );
+
+      expect(collector.collect(), throwsA(isA<RepoHealthException>()));
+    });
   });
+}
+
+String _gitOut(List<String> args) {
+  if (args.contains('for-each-ref')) {
+    return 'v0.1 2026-10-01T00:00:00Z\nv0.2 2026-11-01T00:00:00Z\n'
+        'v9-branch 2026-11-25T00:00:00Z\n';
+  }
+  if (args.contains('describe')) return 'v0.2\n';
+  return '2026-11-20T00:00:00Z\n2026-11-11T00:00:00Z\n';
+}
+
+String _ghOut(List<String> args, {required int listSize}) {
+  if (args.first == 'api') return '{"total_count": 12}';
+  if (args.first == 'pr') {
+    return jsonEncode([
+      for (var i = 0; i < listSize; i++)
+        _pr(
+          'agent',
+          '2026-11-02T00:00:00Z',
+          merged: '2026-11-03T00:00:00Z',
+          reviewers: ['reid'],
+        ),
+    ]);
+  }
+  return '[]';
+}
+
+CommandRunner _fakeRunner(List<List<String>> calls, {required int listSize}) =>
+    (exe, args) async {
+      calls.add([exe, ...args]);
+      final out = exe == 'git'
+          ? _gitOut(args)
+          : _ghOut(args, listSize: listSize);
+      return ProcessResult(0, 0, out, '');
+    };
+
+void _expectReadOnlyGh(List<List<String>> gh) {
+  for (final c in gh) {
+    final verb = c[1] == 'api' ? c.sublist(2, 4).join(' ') : c[2];
+    expect(verb, anyOf('list', '-X GET'), reason: c.join(' '));
+  }
 }

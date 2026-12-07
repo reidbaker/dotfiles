@@ -7,19 +7,25 @@ import '../pr_triage/github_fetcher.dart'
     show CommandRunner, defaultCommandRunner;
 import 'repo_health_stats.dart';
 
-/// Thrown when a `git` or `gh` call fails.
+/// How many items each `gh ... list` call fetches before it stops.
+const int kListLimit = 1000;
+
+/// How many CI runs to sample.
+const int kRunLimit = 400;
+
+/// Thrown when a `git` or `gh` call fails or returns unreadable output.
 final class RepoHealthException implements Exception {
-  /// Creates an exception for [command] with its [stderr].
-  const RepoHealthException(this.command, this.stderr);
+  /// Creates an exception for [command] with its [detail].
+  const RepoHealthException(this.command, this.detail);
 
   /// The command that failed.
   final String command;
 
-  /// What it printed to stderr.
-  final String stderr;
+  /// Its stderr, or why its output could not be read.
+  final String detail;
 
   @override
-  String toString() => '$command failed: ${stderr.trim()}';
+  String toString() => '$command failed: ${detail.trim()}';
 }
 
 /// Every metric the CLI reports.
@@ -34,6 +40,7 @@ final class RepoHealthReport {
     required this.issues,
     required this.ci,
     required this.coverageGates,
+    required this.truncated,
   });
 
   /// `owner/name`.
@@ -60,11 +67,15 @@ final class RepoHealthReport {
   /// `path:line: text` for each coverage threshold found in workflows.
   final List<String> coverageGates;
 
+  /// The lists that hit their fetch limit, so their numbers undercount.
+  final List<String> truncated;
+
   /// JSON form for the CLI.
   Map<String, Object?> toJson() => {
     'repo': repo,
     'generated_at': generatedAt.toUtc().toIso8601String(),
     'window_days': windowDays,
+    'truncated': truncated,
     'releases': releases.toJson(),
     'prs': prs.toJson(),
     'issues': issues.toJson(),
@@ -100,59 +111,104 @@ final class RepoHealthCollector {
     String? workflow,
   }) async {
     final since = _now.subtract(Duration(days: windowDays));
+    final day = since.toIso8601String().substring(0, 10);
+    final prs = await _ghList(['pr', ..._windowArgs(day), _prFields]);
+    final issues = await _ghList(['issue', ..._windowArgs(day), _issueFields]);
+    final open = await _ghList([
+      'issue', 'list', '-R', repo, '--state', 'open', //
+      '--limit', '$kListLimit', '--json', 'createdAt',
+    ]);
+    final runs = await _ghList([
+      'run', 'list', '-R', repo, '--limit', '$kRunLimit', //
+      '--json', 'conclusion,createdAt,updatedAt',
+      if (workflow != null) ...['--workflow', workflow],
+    ]);
     return RepoHealthReport(
       repo: repo,
       generatedAt: _now,
       windowDays: windowDays,
       releases: await _releases(),
-      prs: PrStats.from(await _ghList(_prArgs), since: since),
-      issues: IssueStats.from(await _ghList(_issueArgs), since: since),
-      ci: CiStats.from(await _ghList(_runArgs(workflow))),
+      prs: PrStats.from(prs, since: since),
+      issues: IssueStats.from(
+        issues,
+        openIssues: open,
+        openNow: await _openIssueCount(),
+        since: since,
+      ),
+      ci: CiStats.from(runs),
       coverageGates: _coverageGates(),
+      truncated: [
+        if (prs.length >= kListLimit) 'prs',
+        if (issues.length >= kListLimit) 'issues',
+        if (open.length >= kListLimit) 'open_by_month',
+        if (runs.length >= kRunLimit) 'ci',
+      ],
     );
   }
 
-  List<String> get _prArgs => [
-    'pr', 'list', '-R', repo, '--state', 'all', '--limit', '1000', //
-    '--json', 'number,author,createdAt,mergedAt,reviews',
+  static const _prFields = 'number,author,createdAt,mergedAt,reviews';
+  static const _issueFields = 'number,author,createdAt,closedAt';
+
+  /// `list` arguments that fetch only items created on or after [day]
+  /// server-side, followed by `--json` (the caller appends the fields).
+  List<String> _windowArgs(String day) => [
+    'list', '-R', repo, '--state', 'all', '--limit', '$kListLimit', //
+    '--search', 'created:>=$day', '--json',
   ];
 
-  List<String> get _issueArgs => [
-    'issue', 'list', '-R', repo, '--state', 'all', '--limit', '1000', //
-    '--json', 'number,author,createdAt,closedAt,state',
-  ];
-
-  List<String> _runArgs(String? workflow) => [
-    'run', 'list', '-R', repo, '--limit', '400', //
-    '--json', 'conclusion,createdAt,updatedAt',
-    if (workflow != null) ...['--workflow', workflow],
-  ];
+  Future<int> _openIssueCount() async {
+    final decoded = await _ghJson([
+      'api', '-X', 'GET', 'search/issues', //
+      '-f', 'q=repo:$repo is:issue is:open', '-f', 'per_page=1',
+    ]);
+    return decoded is Map && decoded['total_count'] is int
+        ? decoded['total_count'] as int
+        : 0;
+  }
 
   Future<ReleaseStats> _releases() async {
-    final tagLines = await _git([
-      'for-each-ref',
-      '--sort=creatordate',
-      '--format=%(refname:short) %(creatordate:iso-strict)',
-      'refs/tags',
-    ]);
     final tags = <DatedTag>[
-      for (final line in LineSplitter.split(tagLines))
+      for (final line in LineSplitter.split(
+        await _git([
+          'for-each-ref',
+          '--format=%(refname:short) %(creatordate:iso-strict)',
+          'refs/tags',
+        ]),
+      ))
         if (line.split(' ') case [final name, final date])
           if (DateTime.tryParse(date) case final d?) (name: name, date: d),
     ];
-    if (tags.isEmpty) {
-      return ReleaseStats.from(tags, now: _now, unreleasedCommits: 0);
-    }
-    final range = '${tags.last.name}..HEAD';
-    final dates = LineSplitter.split(
-      await _git(['log', '--reverse', '--format=%cI', range]),
-    ).toList();
+    final base = await _baseTag();
+    final dates = base == null
+        ? const <DateTime>[]
+        : [
+            for (final line in LineSplitter.split(
+              await _git([
+                'log',
+                '--first-parent',
+                '--format=%cI',
+                '$base..HEAD',
+              ]),
+            ))
+              ?DateTime.tryParse(line),
+          ];
     return ReleaseStats.from(
       tags,
       now: _now,
+      baseTag: base,
       unreleasedCommits: dates.length,
-      oldestUnreleased: dates.isEmpty ? null : DateTime.tryParse(dates.first),
+      oldestUnreleased: dates.isEmpty
+          ? null
+          : dates.reduce((a, b) => a.isBefore(b) ? a : b),
     );
+  }
+
+  /// The latest tag reachable from HEAD, or null when there is none.
+  Future<String?> _baseTag() async {
+    final result = await _runSafely('git', [
+      '-C', clonePath, 'describe', '--tags', '--abbrev=0', 'HEAD', //
+    ]);
+    return result.exitCode == 0 ? '${result.stdout}'.trim() : null;
   }
 
   List<String> _coverageGates() {
@@ -172,7 +228,7 @@ final class RepoHealthCollector {
       _run('git', ['-C', clonePath, ...args]);
 
   Future<List<Map<String, Object?>>> _ghList(List<String> args) async {
-    final decoded = jsonDecode(await _run('gh', args));
+    final decoded = await _ghJson(args);
     return [
       if (decoded is List)
         for (final item in decoded)
@@ -180,14 +236,31 @@ final class RepoHealthCollector {
     ];
   }
 
+  Future<Object?> _ghJson(List<String> args) async {
+    final out = await _run('gh', args);
+    try {
+      return jsonDecode(out);
+    } on FormatException catch (e) {
+      throw RepoHealthException(_describe('gh', args), e.message);
+    }
+  }
+
   Future<String> _run(String exe, List<String> args) async {
-    final result = await _runner(exe, args);
+    final result = await _runSafely(exe, args);
     if (result.exitCode != 0) {
-      throw RepoHealthException(
-        '$exe ${args.take(3).join(' ')}',
-        '${result.stderr}',
-      );
+      throw RepoHealthException(_describe(exe, args), '${result.stderr}');
     }
     return '${result.stdout}';
   }
+
+  Future<ProcessResult> _runSafely(String exe, List<String> args) async {
+    try {
+      return await _runner(exe, args);
+    } on ProcessException catch (e) {
+      throw RepoHealthException(_describe(exe, args), e.message);
+    }
+  }
+
+  static String _describe(String exe, List<String> args) =>
+      '$exe ${args.take(3).join(' ')}';
 }

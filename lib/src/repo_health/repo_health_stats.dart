@@ -5,19 +5,22 @@
 /// `repo-health-audit` skill starts from facts that tests pin down.
 library;
 
-/// A git tag and the date it was created.
+import '../pr_triage/models/pr_item.dart' show kBotReviewerLogins;
+
+/// A git tag and the date it was created. Annotated tags carry the tagging
+/// date; lightweight tags carry their commit's date.
 typedef DatedTag = ({String name, DateTime date});
 
-/// Median of [values], or null when empty. Values need not be sorted.
+/// Median of [values], or null when empty. For an even count this returns
+/// the upper of the two middle values, so results stay whole numbers.
 num? median(Iterable<num> values) => percentile(values, 0.5);
 
-/// The [p]th percentile (0..1) of [values] by nearest rank, or null when
-/// empty.
+/// The value at index `round(p * (n - 1))` of the sorted [values], or null
+/// when empty. [p] is in 0..1.
 num? percentile(Iterable<num> values, double p) {
   final sorted = values.toList()..sort();
   if (sorted.isEmpty) return null;
-  final index = (p * (sorted.length - 1)).round();
-  return sorted[index];
+  return sorted[(p * (sorted.length - 1)).round()];
 }
 
 /// Counts of [keys], largest first, ties broken by key.
@@ -37,24 +40,45 @@ Map<String, int> countBy(Iterable<String> keys) {
 /// Whole days between [from] and [to].
 int daysBetween(DateTime from, DateTime to) => to.difference(from).inDays;
 
+/// Whether [login] is an automated account: a `[bot]` suffix, a GitHub App
+/// (`app/...` in `gh --json` output), or a known bot login shared with
+/// `pr_triage`.
+bool isBotLogin(String login) {
+  final lower = login.toLowerCase();
+  return lower.endsWith('[bot]') ||
+      lower.startsWith('app/') ||
+      kBotReviewerLogins.contains(lower);
+}
+
 DateTime? _date(Object? raw) =>
     raw is String && raw.isNotEmpty ? DateTime.tryParse(raw) : null;
 
 String _login(Object? author) =>
     author is Map ? (author['login'] as String? ?? 'ghost') : 'ghost';
 
+bool _isBotAuthor(Object? author) =>
+    (author is Map && author['is_bot'] == true) || isBotLogin(_login(author));
+
+bool _createdSince(Map<String, Object?> item, DateTime since) {
+  final created = _date(item['createdAt']);
+  return created != null && !created.isBefore(since);
+}
+
 /// Release state from git tags: how long merged work waits to reach users.
 ///
 /// Deliberately not a cadence target. A repo can release per PR, on demand,
 /// or rarely; what matters is whether fixes sit unreleased.
 final class ReleaseStats {
-  /// Computes release state from [tags] (any order) as of [now].
+  /// Computes release state as of [now].
   ///
-  /// [oldestUnreleased] is the commit date of the first commit after the
-  /// latest tag, or null when nothing is unreleased.
+  /// [baseTag] is the latest tag reachable from HEAD; its date comes from
+  /// [tags]. [oldestUnreleased] is the earliest commit date on the
+  /// first-parent history since [baseTag], or null when nothing is
+  /// unreleased.
   factory ReleaseStats.from(
     List<DatedTag> tags, {
     required DateTime now,
+    required String? baseTag,
     required int unreleasedCommits,
     DateTime? oldestUnreleased,
   }) {
@@ -63,10 +87,14 @@ final class ReleaseStats {
       for (var i = 1; i < sorted.length; i++)
         daysBetween(sorted[i - 1].date, sorted[i].date),
     ];
+    final baseDate = [
+      for (final t in tags)
+        if (t.name == baseTag) t.date,
+    ].firstOrNull;
     return ReleaseStats._(
       tagCount: sorted.length,
-      lastTag: sorted.isEmpty ? null : sorted.last.name,
-      daysSinceLast: sorted.isEmpty ? null : daysBetween(sorted.last.date, now),
+      lastTag: baseTag,
+      daysSinceLast: baseDate == null ? null : daysBetween(baseDate, now),
       medianGapDays: median(gaps),
       unreleasedCommits: unreleasedCommits,
       oldestUnreleasedDays: oldestUnreleased == null
@@ -87,19 +115,20 @@ final class ReleaseStats {
   /// Number of tags.
   final int tagCount;
 
-  /// The most recent tag, or null when there are none.
+  /// The latest tag reachable from HEAD, or null when there is none.
   final String? lastTag;
 
-  /// Days since [lastTag] was created.
+  /// Days since [lastTag]'s date.
   final int? daysSinceLast;
 
   /// Median days between consecutive tags. Context only, not a target.
   final num? medianGapDays;
 
-  /// Commits on the default branch since [lastTag].
+  /// First-parent commits on the default branch since [lastTag]: merged
+  /// changes not yet released.
   final int unreleasedCommits;
 
-  /// Days the oldest unreleased commit has waited to reach users.
+  /// Days the oldest unreleased change has waited to reach users.
   final int? oldestUnreleasedDays;
 
   /// JSON form for the CLI.
@@ -113,7 +142,9 @@ final class ReleaseStats {
   };
 }
 
-/// Who writes and who reviews pull requests.
+/// Who writes and who reviews pull requests. Bots are kept out of the
+/// reviewer counts, so a bot never looks like the bus factor and a PR whose
+/// only review came from a bot counts as unreviewed.
 final class PrStats {
   /// Computes authorship and review spread for PRs created on or after
   /// [since], from `gh pr list --json number,author,createdAt,mergedAt,reviews`.
@@ -123,25 +154,25 @@ final class PrStats {
   }) {
     final inWindow = [
       for (final pr in prs)
-        if (!(_date(pr['createdAt'])?.isBefore(since) ?? true)) pr,
+        if (_createdSince(pr, since)) pr,
     ];
     final merged = [
       for (final pr in inWindow)
         if (_date(pr['mergedAt']) != null) pr,
     ];
-    final reviewers = <String>[];
-    var unreviewed = 0;
-    for (final pr in merged) {
-      final names = _reviewersOf(pr);
-      if (names.isEmpty) unreviewed++;
-      reviewers.addAll(names);
-    }
+    final reviewers = [for (final pr in merged) ..._humanReviewersOf(pr)];
     final reviewerCounts = countBy(reviewers);
     return PrStats._(
       opened: inWindow.length,
       merged: merged.length,
-      mergedWithoutReview: unreviewed,
-      authors: countBy(inWindow.map((pr) => _login(pr['author']))),
+      mergedWithoutReview: merged
+          .where((pr) => _humanReviewersOf(pr).isEmpty)
+          .length,
+      botAuthored: inWindow.where((pr) => _isBotAuthor(pr['author'])).length,
+      authors: countBy([
+        for (final pr in inWindow)
+          if (!_isBotAuthor(pr['author'])) _login(pr['author']),
+      ]),
       reviewers: reviewerCounts,
       topReviewerShare: merged.isEmpty || reviewerCounts.isEmpty
           ? null
@@ -153,6 +184,7 @@ final class PrStats {
     required this.opened,
     required this.merged,
     required this.mergedWithoutReview,
+    required this.botAuthored,
     required this.authors,
     required this.reviewers,
     required this.topReviewerShare,
@@ -164,16 +196,20 @@ final class PrStats {
   /// Of those, how many merged.
   final int merged;
 
-  /// Merged PRs with no review from anyone but their author.
+  /// Merged PRs with no human review other than their author's.
   final int mergedWithoutReview;
 
-  /// PR count per author login.
+  /// PRs in the window opened by bots (dependency bumps and the like).
+  final int botAuthored;
+
+  /// PR count per human author login.
   final Map<String, int> authors;
 
-  /// Merged-PR count per reviewer login (each reviewer once per PR).
+  /// Merged-PR count per human reviewer login (each once per PR).
   final Map<String, int> reviewers;
 
-  /// Share of merged PRs the busiest reviewer reviewed: a bus-factor signal.
+  /// Share of merged PRs the busiest human reviewer reviewed: a bus-factor
+  /// signal.
   final double? topReviewerShare;
 
   /// JSON form for the CLI.
@@ -181,38 +217,38 @@ final class PrStats {
     'opened': opened,
     'merged': merged,
     'merged_without_review': mergedWithoutReview,
+    'bot_authored': botAuthored,
     'authors': authors,
     'reviewers': reviewers,
     'top_reviewer_share': topReviewerShare,
   };
 }
 
-Set<String> _reviewersOf(Map<String, Object?> pr) {
+Set<String> _humanReviewersOf(Map<String, Object?> pr) {
   final author = _login(pr['author']);
   final reviews = pr['reviews'];
   if (reviews is! List) return const {};
   return {
     for (final r in reviews)
-      if (r is Map) _login(r['author']),
+      if (r is Map && !isBotLogin(_login(r['author']))) _login(r['author']),
   }..remove(author);
 }
 
 /// Issue intake and response.
 final class IssueStats {
-  /// Computes intake for issues created on or after [since] and the current
-  /// open backlog, from
-  /// `gh issue list --json number,author,createdAt,closedAt,state`.
+  /// Computes intake from [windowIssues] (issues created on or after
+  /// [since], from `gh issue list --json author,createdAt,closedAt`) and the
+  /// backlog from [openIssues] (`--state open --json createdAt`) and
+  /// [openNow], the server-side open count.
   factory IssueStats.from(
-    List<Map<String, Object?>> issues, {
+    List<Map<String, Object?>> windowIssues, {
+    required List<Map<String, Object?>> openIssues,
+    required int openNow,
     required DateTime since,
   }) {
     final inWindow = [
-      for (final i in issues)
-        if (!(_date(i['createdAt'])?.isBefore(since) ?? true)) i,
-    ];
-    final open = [
-      for (final i in issues)
-        if (i['state'] == 'OPEN') i,
+      for (final i in windowIssues)
+        if (_createdSince(i, since)) i,
     ];
     final closeDays = [
       for (final i in inWindow)
@@ -221,12 +257,12 @@ final class IssueStats {
     ];
     return IssueStats._(
       opened: inWindow.length,
-      openNow: open.length,
-      openByMonth: countBy(
-        open.map(
-          (i) => (i['createdAt'] as String? ?? '?').padRight(7).substring(0, 7),
-        ),
-      ),
+      openNow: openNow,
+      openByMonth: countBy([
+        for (final i in openIssues)
+          if (i['createdAt'] case final String c when c.length >= 7)
+            c.substring(0, 7),
+      ]),
       medianDaysToClose: median(closeDays),
       p90DaysToClose: percentile(closeDays, 0.9),
       authors: countBy(inWindow.map((i) => _login(i['author']))),
@@ -245,10 +281,10 @@ final class IssueStats {
   /// Issues created in the window.
   final int opened;
 
-  /// Issues open today, of any age.
+  /// Issues open today, of any age, counted by GitHub search.
   final int openNow;
 
-  /// Open issues per creation month (`YYYY-MM`).
+  /// Fetched open issues per creation month (`YYYY-MM`).
   final Map<String, int> openByMonth;
 
   /// Median days from creation to close, for issues created in the window.
@@ -271,16 +307,31 @@ final class IssueStats {
   };
 }
 
+/// Run conclusions that count as failures.
+const Set<String> kFailedConclusions = {
+  'failure',
+  'timed_out',
+  'startup_failure',
+};
+
+/// Run conclusions that say nothing about reliability.
+const Set<String> _ignoredConclusions = {'cancelled', 'skipped', 'neutral'};
+
 /// CI reliability and speed.
 final class CiStats {
   /// Computes failure rate and duration from
-  /// `gh run list --json conclusion,createdAt,updatedAt`.
+  /// `gh run list --json conclusion,createdAt,updatedAt`. Unfinished,
+  /// cancelled and skipped runs are left out.
   factory CiStats.from(List<Map<String, Object?>> runs) {
     final finished = [
       for (final r in runs)
-        if (r['conclusion'] case final String c when c.isNotEmpty) r,
+        if (r['conclusion'] case final String c
+            when c.isNotEmpty && !_ignoredConclusions.contains(c))
+          r,
     ];
-    final failures = finished.where((r) => r['conclusion'] == 'failure').length;
+    final failures = finished
+        .where((r) => kFailedConclusions.contains(r['conclusion']))
+        .length;
     final minutes = [
       for (final r in finished)
         if ((_date(r['createdAt']), _date(r['updatedAt'])) case (
@@ -309,17 +360,16 @@ final class CiStats {
   /// Finished runs sampled.
   final int runs;
 
-  /// Runs that concluded `failure`.
+  /// Runs that failed, timed out or failed to start.
   final int failures;
 
   /// [failures] / [runs].
   final double? failureRate;
 
-  /// Median wall-clock minutes per run.
+  /// Median wall-clock minutes per run, queue time included.
   final num? medianMinutes;
 
-  /// Creation time of the oldest sampled run, so readers know the window
-  /// (`gh run list` caps how far back it reaches).
+  /// Creation time of the oldest sampled run, so readers know the window.
   final String? oldestRun;
 
   /// JSON form for the CLI.
