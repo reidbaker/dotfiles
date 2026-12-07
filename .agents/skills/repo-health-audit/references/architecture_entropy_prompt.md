@@ -1,14 +1,9 @@
 # Architecture entropy prompt (the structural half)
 
 `repo-health-audit` scores a project's health from its history and leaves
-code structure out. This is the prompt that covers structure. Reid ran it as
-a Jetski `/goal` on skills_lint on 2026-12-04; it produced the refactor
-stack in google/skills_lint.dart#250 (66 commits, both `lib/` import cycles
-removed, one owner per concept, repository checks for the documented
-layering, and no change to any flag, exit code or output format), plus an
-entropy report, architecture map, decision records and a ranked PR order.
+code structure out. Use the prompt below for the structural half.
 
-How to use it:
+## How to use it
 
 - Start a fresh conversation in the target repo and send the prompt below
   with `/goal`, so the agent keeps going across rounds without asking.

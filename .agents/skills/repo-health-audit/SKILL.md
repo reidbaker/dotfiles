@@ -22,8 +22,7 @@ that informs a decision, not a backlog.
 Code structure (layering, cycles, duplication, public API shape) belongs to a
 structural review. Don't assess it here, but say so in the scorecard and link
 that review if one exists. To start one, use the long-running prompt in
-[references/architecture_entropy_prompt.md](references/architecture_entropy_prompt.md),
-which produced the skills_lint refactor stack.
+[references/architecture_entropy_prompt.md](references/architecture_entropy_prompt.md).
 
 ## Rules
 
