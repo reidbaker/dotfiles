@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../pr_triage/github_fetcher.dart'
     show CommandRunner, defaultCommandRunner;
+import 'repo_health_ownership.dart';
 import 'repo_health_stats.dart';
 
 /// How many items each `gh ... list` call fetches before it stops.
@@ -40,6 +41,7 @@ final class RepoHealthReport {
     required this.issues,
     required this.ci,
     required this.coverageGates,
+    required this.ownership,
     required this.truncated,
   });
 
@@ -67,6 +69,9 @@ final class RepoHealthReport {
   /// `path:line: text` for each coverage threshold found in workflows.
   final List<String> coverageGates;
 
+  /// Ownership per piece, busiest first.
+  final List<PieceOwnership> ownership;
+
   /// The lists that hit their fetch limit, so their numbers undercount.
   final List<String> truncated;
 
@@ -81,6 +86,7 @@ final class RepoHealthReport {
     'issues': issues.toJson(),
     'ci': ci.toJson(),
     'coverage_gates': coverageGates,
+    'ownership': [for (final o in ownership) o.toJson()],
   };
 }
 
@@ -104,11 +110,14 @@ final class RepoHealthCollector {
   final CommandRunner _runner;
   final DateTime _now;
 
-  /// Collects every metric. [windowDays] bounds PRs and issues; [workflow]
-  /// limits CI runs to one workflow file when set.
+  /// Collects every metric. [windowDays] bounds PRs, issues and commits;
+  /// [workflow] limits CI runs to one workflow file when set. Each immediate
+  /// subdirectory of each [pieceRoots] entry (repo-relative; `.` for the top
+  /// level) is one piece for ownership.
   Future<RepoHealthReport> collect({
     int windowDays = 180,
     String? workflow,
+    List<String> pieceRoots = const ['.'],
   }) async {
     final since = _now.subtract(Duration(days: windowDays));
     final day = since.toIso8601String().substring(0, 10);
@@ -137,6 +146,7 @@ final class RepoHealthCollector {
       ),
       ci: CiStats.from(runs),
       coverageGates: _coverageGates(),
+      ownership: await _ownership(pieceRoots, prs: prs, since: since),
       truncated: [
         if (prs.length >= kListLimit) 'prs',
         if (issues.length >= kListLimit) 'issues',
@@ -209,6 +219,75 @@ final class RepoHealthCollector {
       '-C', clonePath, 'describe', '--tags', '--abbrev=0', 'HEAD', //
     ]);
     return result.exitCode == 0 ? '${result.stdout}'.trim() : null;
+  }
+
+  Future<List<PieceOwnership>> _ownership(
+    List<String> roots, {
+    required List<Map<String, Object?>> prs,
+    required DateTime since,
+  }) async {
+    final pieces = _pieces(roots);
+    final commits = parseGitLog(
+      await _git([
+        'log', '--first-parent', '--since=${since.toIso8601String()}', //
+        '--format=%x1e%an%x1f%cI%x1f%s', '--name-only',
+      ]),
+    );
+    final lastTouched = <String, DateTime?>{
+      for (final piece in pieces)
+        piece: DateTime.tryParse(
+          (await _git([
+            'log', '-1', '--format=%cI', '--', ':(glob)$piece', //
+          ])).trim(),
+        ),
+    };
+    return ownershipOf(
+      pieces,
+      commits: commits,
+      reviewersByPr: {
+        for (final pr in prs)
+          if (pr['number'] case final int n) n: humanReviewersOf(pr),
+      },
+      lastTouched: lastTouched,
+      codeowners: _codeowners(),
+      now: _now,
+    );
+  }
+
+  List<String> _pieces(List<String> roots) => [
+    for (final root in roots)
+      for (final dir in _subdirectories(root)) dir,
+  ]..sort();
+
+  /// Each visible subdirectory of [root], plus `<root>/*` when [root] holds
+  /// files directly, so loose files get an owner too.
+  List<String> _subdirectories(String root) {
+    final dir = Directory(p.normalize(p.join(clonePath, root)));
+    if (!dir.existsSync()) {
+      throw RepoHealthException('--pieces $root', 'not a directory');
+    }
+    final rel = p.posix.joinAll(p.split(p.relative(dir.path, from: clonePath)));
+    final entries = [
+      for (final e in dir.listSync())
+        if (!p.basename(e.path).startsWith('.')) e,
+    ];
+    return [
+      for (final d in entries.whereType<Directory>())
+        p.posix.join(rel, p.basename(d.path)).replaceFirst(RegExp(r'^\./'), ''),
+      if (entries.whereType<File>().isNotEmpty) rel == '.' ? '*' : '$rel/*',
+    ];
+  }
+
+  List<(String, List<String>)>? _codeowners() {
+    for (final path in [
+      '.github/CODEOWNERS',
+      'CODEOWNERS',
+      'docs/CODEOWNERS',
+    ]) {
+      final f = File(p.join(clonePath, path));
+      if (f.existsSync()) return parseCodeowners(f.readAsStringSync());
+    }
+    return null;
   }
 
   List<String> _coverageGates() {

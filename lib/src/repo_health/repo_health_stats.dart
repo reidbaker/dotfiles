@@ -160,13 +160,13 @@ final class PrStats {
       for (final pr in inWindow)
         if (_date(pr['mergedAt']) != null) pr,
     ];
-    final reviewers = [for (final pr in merged) ..._humanReviewersOf(pr)];
+    final reviewers = [for (final pr in merged) ...humanReviewersOf(pr)];
     final reviewerCounts = countBy(reviewers);
     return PrStats._(
       opened: inWindow.length,
       merged: merged.length,
       mergedWithoutReview: merged
-          .where((pr) => _humanReviewersOf(pr).isEmpty)
+          .where((pr) => humanReviewersOf(pr).isEmpty)
           .length,
       botAuthored: inWindow.where((pr) => _isBotAuthor(pr['author'])).length,
       authors: countBy([
@@ -224,7 +224,8 @@ final class PrStats {
   };
 }
 
-Set<String> _humanReviewersOf(Map<String, Object?> pr) {
+/// Logins of [pr]'s reviewers other than its author, without bots.
+Set<String> humanReviewersOf(Map<String, Object?> pr) {
   final author = _login(pr['author']);
   final reviews = pr['reviews'];
   if (reviews is! List) return const {};

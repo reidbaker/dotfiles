@@ -224,6 +224,7 @@ void _collectorTests() {
         ..writeAsStringSync(
           'jobs:\n  cov:\n    with:\n      min_coverage: 73\n',
         );
+      File('${clone.path}/lib/a.dart').createSync(recursive: true);
       calls = [];
     });
 
@@ -294,7 +295,17 @@ void _collectorTests() {
         'issues',
         'ci',
         'coverage_gates',
+        'ownership',
       ]);
+      expect((json['ownership']! as List).single, {
+        'piece': 'lib',
+        'commits': 0,
+        'authors': <String, int>{},
+        'reviewers': <String, int>{},
+        'top_reviewer_share': null,
+        'last_touched_days': 20,
+        'codeowners': null,
+      });
       expect((json['releases']! as Map).keys.toList(), [
         'tag_count',
         'last_tag',
@@ -370,6 +381,7 @@ String _gitOut(List<String> args) {
         'v9-branch 2026-11-25T00:00:00Z\n';
   }
   if (args.contains('describe')) return 'v0.2\n';
+  if (args.contains('-1')) return '2026-11-11T00:00:00Z\n';
   return '2026-11-20T00:00:00Z\n2026-11-11T00:00:00Z\n';
 }
 

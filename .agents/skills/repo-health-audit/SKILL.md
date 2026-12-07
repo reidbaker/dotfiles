@@ -55,13 +55,15 @@ every coverage threshold found in `.github/workflows`. `truncated` lists any
 section that hit its fetch limit; treat those numbers as lower bounds.
 Shorten `--days` when the repo is younger than the window.
 
-For ownership per piece, list the authors and reviewers of each top-level
-directory (or rule, or package) in the window:
-
-```sh
-git -C <scratch>/<repo> log --since=<window-start> --format=%an --name-only \
-  -- <dir> | sort | uniq -c | sort -rn
-```
+For ownership per piece, pass `--pieces <dir>` (repeatable; default `.`).
+Each subdirectory of each `<dir>` is one piece, and the files directly in
+`<dir>` form a `<dir>/*` piece. Pick the level where responsibilities split,
+for example `--pieces . --pieces packages/<pkg>/lib/src`. `ownership` lists,
+per piece and busiest first: commits in the window, human authors, human
+reviewers of those commits' PRs, the busiest reviewer's share, days since
+anyone last touched it, and its CODEOWNERS owners (null when there is no
+CODEOWNERS file). Pieces with no commits stay in the list; they are the ones
+most likely to be unowned.
 
 ## 2. Judge each area
 
@@ -83,12 +85,14 @@ yours.
    reruns, and whether the contributor docs and any definition-of-done skill
    match what CI enforces. List checks CI runs that the docs omit, and steps
    the docs require that CI cannot check.
-4. **Ownership per piece.** For each directory, rule or package: who changed
-   and reviewed it in the window, when it was last touched, and whether it has
-   tests; compare with CODEOWNERS if present. A repo-wide reviewer share near
-   1.0 means one person is the bus factor, but the per-piece view shows which
-   parts rot first. Also check who files issues and whether users have a way
-   to (templates, labels, a documented channel).
+4. **Ownership per piece.** Read `ownership`. For each piece: who changed
+   and reviewed it, when it was last touched, whether it has tests, and
+   whether CODEOWNERS names a human who actually reviews it (an owner who is
+   a bot or agent account, or who never appears as a reviewer, is not an
+   owner). A repo-wide reviewer share near 1.0 means one person is the bus
+   factor, but the per-piece view shows which parts rot first. Also check who
+   files issues and whether users have a way to (templates, labels, a
+   documented channel).
 5. **Written contracts.** For each external contract (rule behavior, config
    schema, output formats, exit codes, versioning policy), check that it is
    documented and that a test fails if a contributor breaks it.

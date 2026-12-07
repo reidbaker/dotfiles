@@ -17,6 +17,13 @@ Future<void> main(List<String> args) async {
     ..addOption('clone', abbr: 'c', help: 'Path to a local clone of --repo.')
     ..addOption('days', defaultsTo: '180', help: 'PR and issue window.')
     ..addOption('workflow', help: 'Limit CI runs to this workflow file.')
+    ..addMultiOption(
+      'pieces',
+      defaultsTo: ['.'],
+      help:
+          'Directory whose subdirectories are each one piece for '
+          'ownership (repeatable).',
+    )
     ..addFlag('help', abbr: 'h', negatable: false, help: 'Show usage.');
 
   final ArgResults opts;
@@ -50,10 +57,12 @@ Future<void> main(List<String> args) async {
   }
 
   try {
-    final report = await RepoHealthCollector(
-      repo: repo,
-      clonePath: clone,
-    ).collect(windowDays: days, workflow: opts.option('workflow'));
+    final report = await RepoHealthCollector(repo: repo, clonePath: clone)
+        .collect(
+          windowDays: days,
+          workflow: opts.option('workflow'),
+          pieceRoots: opts.multiOption('pieces'),
+        );
     stdout.writeln(const JsonEncoder.withIndent('  ').convert(report.toJson()));
   } on RepoHealthException catch (e) {
     stderr.writeln('error: $e');
