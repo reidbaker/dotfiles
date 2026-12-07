@@ -148,7 +148,9 @@ class AgentSyncer {
       actions.addAll(
         _syncConfiguredSkillDir(
           skillsDir: dir,
-          configFile: fs.file(pathContext.join(resolvedRoot, 'skills_config.json')),
+          configFile: fs.file(
+            pathContext.join(resolvedRoot, 'skills_config.json'),
+          ),
           seenNames: seenNames,
         ),
       );
@@ -273,7 +275,31 @@ class AgentSyncer {
         _unlinkIfTargeting(file.path, rulesTargetDir);
       }
     }
+    _pruneDeletedRuleLinks();
     return actions;
+  }
+
+  void _pruneDeletedRuleLinks() {
+    final targetDir = fs.directory(rulesTargetDir);
+    if (!targetDir.existsSync()) return;
+    final srcRoot = pathContext.normalize(rulesSrcDir);
+    final links = targetDir
+        .listSync(followLinks: false)
+        .whereType<Link>()
+        .toList();
+    for (final link in links) {
+      final rawTarget = link.targetSync();
+      final resolved = pathContext.normalize(
+        pathContext.isAbsolute(rawTarget)
+            ? rawTarget
+            : pathContext.join(rulesTargetDir, rawTarget),
+      );
+      if (pathContext.isWithin(srcRoot, resolved) &&
+          !fs.file(resolved).existsSync()) {
+        if (!dryRun) link.deleteSync();
+        _log('  [UNLINK] ${pathContext.basename(link.path)} -> removed rule');
+      }
+    }
   }
 
   SyncAction _linkRuleFile(String srcFilePath) {

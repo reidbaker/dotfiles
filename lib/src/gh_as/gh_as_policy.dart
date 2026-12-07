@@ -109,7 +109,7 @@ enum WriteAction {
   addAutosubmitLabel(
     'add-autosubmit-label',
     'PR number',
-    're-add autosubmit after a flaky failure',
+    're-add autosubmit (for example after a flaky failure)',
   ),
   addCpStableLabel(
     'add-cp-stable-label',

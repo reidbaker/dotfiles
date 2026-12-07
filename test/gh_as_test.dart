@@ -449,10 +449,16 @@ void _wrapperTests() {
       expect(fakeGhCalls(dir), isEmpty);
     });
 
-    test('gh_as write --help is refused without reading any token', () async {
-      final res = await run('gh_as', ['write', '--help']);
-      expect(res.exitCode, kRejectedExitCode);
-      expectNoToken(dir, res);
+    test('gh_as write --help and write-help are refused without reading any '
+        'token', () async {
+      for (final args in [
+        ['write', '--help'],
+        ['write-help'],
+      ]) {
+        final res = await run('gh_as', args);
+        expect(res.exitCode, kRejectedExitCode, reason: '$args');
+        expectNoToken(dir, res);
+      }
       expect(fakeGhCalls(dir), isEmpty);
     });
 
