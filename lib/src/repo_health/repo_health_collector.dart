@@ -11,6 +11,12 @@ import 'repo_health_stats.dart';
 /// How many items each `gh ... list` call fetches before it stops.
 const int kListLimit = 1000;
 
+/// GitHub search returns at most this many results per query.
+const int kSearchCap = 1000;
+
+/// Days per search slice when fetching a window of PRs or issues.
+const int kSliceDays = 6;
+
 /// How many CI runs to sample.
 const int kRunLimit = 400;
 
@@ -96,6 +102,7 @@ final class RepoHealthCollector {
   RepoHealthCollector({
     required this.repo,
     required this.clonePath,
+    this.listLimit = kListLimit,
     CommandRunner? runner,
     DateTime? now,
   }) : _runner = runner ?? defaultCommandRunner,
@@ -106,6 +113,9 @@ final class RepoHealthCollector {
 
   /// A local clone of [repo] whose HEAD is the default branch.
   final String clonePath;
+
+  /// How many items each PR and issue list fetches.
+  final int listLimit;
 
   final CommandRunner _runner;
   final DateTime _now;
@@ -120,12 +130,11 @@ final class RepoHealthCollector {
     List<String> pieceRoots = const ['.'],
   }) async {
     final since = _now.subtract(Duration(days: windowDays));
-    final day = since.toIso8601String().substring(0, 10);
-    final prs = await _ghList(['pr', ..._windowArgs(day), _prFields]);
-    final issues = await _ghList(['issue', ..._windowArgs(day), _issueFields]);
+    final (prs, prsCut) = await _windowList('pr', _prFields, since);
+    final (issues, issuesCut) = await _windowList('issue', _issueFields, since);
     final open = await _ghList([
       'issue', 'list', '-R', repo, '--state', 'open', //
-      '--limit', '$kListLimit', '--json', 'createdAt',
+      '--limit', '$listLimit', '--json', 'createdAt',
     ]);
     final runs = await _ghList([
       'run', 'list', '-R', repo, '--limit', '$kRunLimit', //
@@ -145,12 +154,12 @@ final class RepoHealthCollector {
         since: since,
       ),
       ci: CiStats.from(runs),
-      coverageGates: _coverageGates(),
+      coverageGates: await _coverageGates(),
       ownership: await _ownership(pieceRoots, prs: prs, since: since),
       truncated: [
-        if (prs.length >= kListLimit) 'prs',
-        if (issues.length >= kListLimit) 'issues',
-        if (open.length >= kListLimit) 'open_by_month',
+        if (prsCut) 'prs',
+        if (issuesCut) 'issues',
+        if (open.length >= listLimit) 'open_by_month',
         if (runs.length >= kRunLimit) 'ci',
       ],
     );
@@ -159,12 +168,34 @@ final class RepoHealthCollector {
   static const _prFields = 'number,author,createdAt,mergedAt,reviews';
   static const _issueFields = 'number,author,createdAt,closedAt';
 
-  /// `list` arguments that fetch only items created on or after [day]
-  /// server-side, followed by `--json` (the caller appends the fields).
-  List<String> _windowArgs(String day) => [
-    'list', '-R', repo, '--state', 'all', '--limit', '$kListLimit', //
-    '--search', 'created:>=$day', '--json',
-  ];
+  /// Fetches `gh <kind> list` items created from [since] to now, in date
+  /// slices of [kSliceDays] so no slice reaches GitHub search's 1000-result
+  /// cap. Returns the items (deduplicated by number) and whether any slice
+  /// still hit a cap, meaning the list undercounts.
+  Future<(List<Map<String, Object?>>, bool)> _windowList(
+    String kind,
+    String fields,
+    DateTime since,
+  ) async {
+    final cap = listLimit < kSearchCap ? listLimit : kSearchCap;
+    final byNumber = <Object?, Map<String, Object?>>{};
+    var cut = false;
+    for (var start = since; start.isBefore(_now);) {
+      final end = start.add(const Duration(days: kSliceDays));
+      final slice = await _ghList([
+        kind, 'list', '-R', repo, '--state', 'all', '--limit', '$cap', //
+        '--search', 'created:${_day(start)}..${_day(end)}', '--json', fields,
+      ]);
+      cut |= slice.length >= cap;
+      for (final item in slice) {
+        byNumber[item['number']] = item;
+      }
+      start = end.add(const Duration(days: 1));
+    }
+    return (byNumber.values.toList(), cut);
+  }
+
+  static String _day(DateTime d) => d.toIso8601String().substring(0, 10);
 
   Future<int> _openIssueCount() async {
     final decoded = await _ghJson([
@@ -226,7 +257,7 @@ final class RepoHealthCollector {
     required List<Map<String, Object?>> prs,
     required DateTime since,
   }) async {
-    final pieces = _pieces(roots);
+    final pieces = await _pieces(roots);
     final commits = parseGitLog(
       await _git([
         'log', '--first-parent', '--since=${since.toIso8601String()}', //
@@ -249,58 +280,73 @@ final class RepoHealthCollector {
           if (pr['number'] case final int n) n: humanReviewersOf(pr),
       },
       lastTouched: lastTouched,
-      codeowners: _codeowners(),
+      codeowners: await _codeowners(),
       now: _now,
     );
   }
 
-  List<String> _pieces(List<String> roots) => [
-    for (final root in roots)
-      for (final dir in _subdirectories(root)) dir,
-  ]..sort();
+  Future<List<String>> _pieces(List<String> roots) async =>
+      [for (final root in roots) ...await _subdirectories(root)]..sort();
 
-  /// Each visible subdirectory of [root], plus `<root>/*` when [root] holds
-  /// files directly, so loose files get an owner too.
-  List<String> _subdirectories(String root) {
-    final dir = Directory(p.normalize(p.join(clonePath, root)));
-    if (!dir.existsSync()) {
-      throw RepoHealthException('--pieces $root', 'not a directory');
+  /// Each visible subdirectory of [root] at HEAD, plus `<root>/*` when
+  /// [root] holds files directly, so loose files get an owner too. Reads the
+  /// git tree, so a `--no-checkout` or blobless clone works.
+  Future<List<String>> _subdirectories(String root) async {
+    final rel = p.posix.normalize(root);
+    final result = await _runSafely('git', [
+      '-C', clonePath, 'ls-tree', 'HEAD', //
+      if (rel != '.') '$rel/',
+    ]);
+    if (result.exitCode != 0 || '${result.stdout}'.trim().isEmpty) {
+      throw RepoHealthException('--pieces $root', 'not a directory at HEAD');
     }
-    final rel = p.posix.joinAll(p.split(p.relative(dir.path, from: clonePath)));
-    final entries = [
-      for (final e in dir.listSync())
-        if (!p.basename(e.path).startsWith('.')) e,
-    ];
-    return [
-      for (final d in entries.whereType<Directory>())
-        p.posix.join(rel, p.basename(d.path)).replaceFirst(RegExp(r'^\./'), ''),
-      if (entries.whereType<File>().isNotEmpty) rel == '.' ? '*' : '$rel/*',
-    ];
+    final dirs = <String>[];
+    var hasFiles = false;
+    for (final line in LineSplitter.split('${result.stdout}')) {
+      // `<mode> <type> <sha>\t<path>`
+      if (line.split('\t') case [final meta, final path]
+          when !p.posix.basename(path).startsWith('.')) {
+        if (meta.split(' ').elementAtOrNull(1) == 'tree') {
+          dirs.add(path);
+        } else {
+          hasFiles = true;
+        }
+      }
+    }
+    return [...dirs, if (hasFiles) rel == '.' ? '*' : '$rel/*'];
   }
 
-  List<(String, List<String>)>? _codeowners() {
+  Future<List<(String, List<String>)>?> _codeowners() async {
     for (final path in [
       '.github/CODEOWNERS',
       'CODEOWNERS',
       'docs/CODEOWNERS',
     ]) {
-      final f = File(p.join(clonePath, path));
-      if (f.existsSync()) return parseCodeowners(f.readAsStringSync());
+      if (await _show(path) case final text?) return parseCodeowners(text);
     }
     return null;
   }
 
-  List<String> _coverageGates() {
-    final dir = Directory(p.join(clonePath, '.github', 'workflows'));
-    if (!dir.existsSync()) return const [];
-    final files = dir.listSync().whereType<File>().toList()
-      ..sort((a, b) => a.path.compareTo(b.path));
+  Future<List<String>> _coverageGates() async {
+    final listing = await _git([
+      'ls-tree', '--name-only', 'HEAD', '.github/workflows/', //
+    ]);
+    final files = LineSplitter.split(listing).toList()..sort();
     return [
       for (final f in files)
-        for (final (i, line) in f.readAsLinesSync().indexed)
-          if (coverageGatePattern.hasMatch(line))
-            '${p.relative(f.path, from: clonePath)}:${i + 1}: ${line.trim()}',
+        if (await _show(f) case final text?)
+          for (final (i, line) in LineSplitter.split(text).indexed)
+            if (coverageGatePattern.hasMatch(line))
+              '$f:${i + 1}: ${line.trim()}',
     ];
+  }
+
+  /// The contents of [path] at HEAD, or null when it does not exist.
+  Future<String?> _show(String path) async {
+    final result = await _runSafely('git', [
+      '-C', clonePath, 'show', 'HEAD:$path', //
+    ]);
+    return result.exitCode == 0 ? '${result.stdout}' : null;
   }
 
   Future<String> _git(List<String> args) =>

@@ -219,12 +219,6 @@ void _collectorTests() {
 
     setUp(() {
       clone = Directory.systemTemp.createTempSync('repo_health_test');
-      File('${clone.path}/.github/workflows/ci.yaml')
-        ..createSync(recursive: true)
-        ..writeAsStringSync(
-          'jobs:\n  cov:\n    with:\n      min_coverage: 73\n',
-        );
-      File('${clone.path}/lib/a.dart').createSync(recursive: true);
       calls = [];
     });
 
@@ -256,7 +250,7 @@ void _collectorTests() {
       _expectReadOnlyGh(gh);
       expect(
         gh.firstWhere((c) => c[1] == 'pr'),
-        containsAllInOrder(['--search', 'created:>=2026-09-02']),
+        containsAllInOrder(['--search', 'created:2026-09-02..2026-09-08']),
       );
       expect(
         gh.firstWhere((c) => c[1] == 'run'),
@@ -266,7 +260,13 @@ void _collectorTests() {
           .where((c) => c.first == 'git')
           .map((c) => c[3])
           .toSet();
-      expect(gitSubcommands, {'for-each-ref', 'describe', 'log'});
+      expect(gitSubcommands, {
+        'for-each-ref',
+        'describe',
+        'log',
+        'ls-tree',
+        'show',
+      });
       expect(
         calls.firstWhere((c) => c.contains('log')),
         containsAllInOrder(['--first-parent', 'v0.2..HEAD']),
@@ -297,7 +297,11 @@ void _collectorTests() {
         'coverage_gates',
         'ownership',
       ]);
-      expect((json['ownership']! as List).single, {
+      expect((json['ownership']! as List).map((o) => (o as Map)['piece']), [
+        '*',
+        'lib',
+      ]);
+      expect((json['ownership']! as List).last, {
         'piece': 'lib',
         'commits': 0,
         'authors': <String, int>{},
@@ -375,6 +379,29 @@ void _collectorTests() {
   });
 }
 
+const _workflow = 'jobs:\n  cov:\n    with:\n      min_coverage: 73\n';
+
+/// `(exitCode, stdout)` for a fake `git` call against a tree holding
+/// `lib/`, `README.md` and `.github/workflows/ci.yaml`.
+(int, String) _gitResult(List<String> args) {
+  if (args.contains('show')) {
+    return args.last == 'HEAD:.github/workflows/ci.yaml'
+        ? (0, _workflow)
+        : (128, '');
+  }
+  if (args.contains('ls-tree')) {
+    if (args.last == '.github/workflows/') {
+      return (0, '.github/workflows/ci.yaml\n');
+    }
+    return (
+      0,
+      '040000 tree aaa\t.github\n040000 tree bbb\tlib\n'
+          '100644 blob ccc\tREADME.md\n',
+    );
+  }
+  return (0, _gitOut(args));
+}
+
 String _gitOut(List<String> args) {
   if (args.contains('for-each-ref')) {
     return 'v0.1 2026-10-01T00:00:00Z\nv0.2 2026-11-01T00:00:00Z\n'
@@ -404,10 +431,10 @@ String _ghOut(List<String> args, {required int listSize}) {
 CommandRunner _fakeRunner(List<List<String>> calls, {required int listSize}) =>
     (exe, args) async {
       calls.add([exe, ...args]);
-      final out = exe == 'git'
-          ? _gitOut(args)
-          : _ghOut(args, listSize: listSize);
-      return ProcessResult(0, 0, out, '');
+      final (code, out) = exe == 'git'
+          ? _gitResult(args)
+          : (0, _ghOut(args, listSize: listSize));
+      return ProcessResult(0, code, out, '');
     };
 
 void _expectReadOnlyGh(List<List<String>> gh) {

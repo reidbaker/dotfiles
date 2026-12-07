@@ -16,6 +16,11 @@ Future<void> main(List<String> args) async {
     ..addOption('repo', abbr: 'r', help: 'Repository as owner/name.')
     ..addOption('clone', abbr: 'c', help: 'Path to a local clone of --repo.')
     ..addOption('days', defaultsTo: '180', help: 'PR and issue window.')
+    ..addOption(
+      'limit',
+      defaultsTo: '$kListLimit',
+      help: 'Max PRs and issues to fetch per list.',
+    )
     ..addOption('workflow', help: 'Limit CI runs to this workflow file.')
     ..addMultiOption(
       'pieces',
@@ -43,22 +48,29 @@ Future<void> main(List<String> args) async {
   final repo = opts.option('repo');
   final clone = opts.option('clone');
   final days = int.tryParse(opts.option('days')!);
+  final limit = int.tryParse(opts.option('limit')!);
   if (repo == null ||
       !repo.contains('/') ||
       clone == null ||
       days == null ||
-      days <= 0) {
+      days <= 0 ||
+      limit == null ||
+      limit <= 0) {
     _usage(
       parser,
-      '--repo owner/name, --clone <path> and a positive --days '
+      '--repo owner/name, --clone <path> and positive --days and --limit '
       'are required.',
     );
     return;
   }
 
   try {
-    final report = await RepoHealthCollector(repo: repo, clonePath: clone)
-        .collect(
+    final report =
+        await RepoHealthCollector(
+          repo: repo,
+          clonePath: clone,
+          listLimit: limit,
+        ).collect(
           windowDays: days,
           workflow: opts.option('workflow'),
           pieceRoots: opts.multiOption('pieces'),
