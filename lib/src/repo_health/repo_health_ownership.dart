@@ -7,6 +7,7 @@ import 'repo_health_stats.dart';
 /// One commit from `git log --name-only`.
 typedef GitCommit = ({
   String author,
+  String email,
   DateTime date,
   String subject,
   List<String> files,
@@ -22,7 +23,14 @@ int? prNumberOf(String subject) {
   return m == null ? null : int.parse(m[1] ?? m[2]!);
 }
 
-/// Parses `git log --format=%x1e%an%x1f%cI%x1f%s --name-only` output.
+/// Minimum PRs behind a piece before its busiest-reviewer share is
+/// reported; below this one or two PRs swing the share to 0.5 or 1.0.
+const int kMinPrsForShare = 5;
+
+/// The `git log` format [parseGitLog] reads.
+const String kGitLogFormat = '%x1e%an%x1f%ae%x1f%cI%x1f%s';
+
+/// Parses `git log --format=<kGitLogFormat> --name-only` output.
 List<GitCommit> parseGitLog(String output) => [
   for (final record in output.split('\x1e').skip(1)) ?_parseCommit(record),
 ];
@@ -30,13 +38,14 @@ List<GitCommit> parseGitLog(String output) => [
 GitCommit? _parseCommit(String record) {
   final lines = record.split('\n');
   final header = lines.first.split('\x1f');
-  if (header.length != 3) return null;
-  final date = DateTime.tryParse(header[1]);
+  if (header.length != 4) return null;
+  final date = DateTime.tryParse(header[2]);
   if (date == null) return null;
   return (
     author: header[0],
+    email: header[1],
     date: date,
-    subject: header[2],
+    subject: header[3],
     files: [
       for (final l in lines.skip(1))
         if (l.trim().isNotEmpty) l.trim(),
@@ -65,19 +74,35 @@ List<(String, List<String>)> parseCodeowners(String text) => [
 ];
 
 /// The owners CODEOWNERS assigns to [piece], using the last matching rule as
-/// GitHub does. Patterns are matched as path prefixes; `*` matches all.
+/// GitHub does.
+///
+/// This approximates GitHub's glob rules at directory granularity:
+/// `*` matches everything; `dir/`, `dir/**` and a bare `dir` match the
+/// directory recursively (anchored when the pattern starts with `/` or has an
+/// inner `/`, otherwise at any depth); `dir/*` matches only the `dir/*`
+/// piece. Rules with other wildcards (`*.md`, `**/foo`) are skipped, so
+/// owners can be missing but are not invented.
 List<String> ownersOf(String piece, List<(String, List<String>)> rules) {
   var owners = const <String>[];
   for (final (pattern, who) in rules) {
-    final prefix = pattern
-        .replaceFirst(RegExp(r'^/'), '')
-        .replaceFirst(RegExp(r'/?\*\*?$'), '')
-        .replaceFirst(RegExp(r'/$'), '');
-    if (prefix.isEmpty || piece == prefix || piece.startsWith('$prefix/')) {
-      owners = who;
-    }
+    if (_ruleMatches(pattern, piece)) owners = who;
   }
   return owners;
+}
+
+bool _ruleMatches(String pattern, String piece) {
+  if (pattern == '*') return true;
+  final shallow = pattern.endsWith('/*') && !pattern.endsWith('/**');
+  final body = pattern
+      .replaceFirst(RegExp(r'/\*\*?$'), '')
+      .replaceFirst(RegExp(r'/$'), '');
+  if (body.contains('*')) return false;
+  final anchored = body.startsWith('/') || body.contains('/');
+  final dir = body.replaceFirst(RegExp(r'^/'), '');
+  if (shallow) return piece == (dir.isEmpty ? '*' : '$dir/*');
+  bool under(String d) => piece == d || piece.startsWith('$d/');
+  if (anchored) return under(dir);
+  return under(dir) || piece.contains('/$dir/') || piece.endsWith('/$dir');
 }
 
 /// Ownership of one piece (a directory) over the window.
@@ -86,6 +111,7 @@ final class PieceOwnership {
   const PieceOwnership({
     required this.piece,
     required this.commits,
+    required this.botCommits,
     required this.authors,
     required this.reviewers,
     required this.topReviewerShare,
@@ -100,13 +126,17 @@ final class PieceOwnership {
   /// Commits in the window that touched it.
   final int commits;
 
+  /// Of [commits], how many bots made (autorollers, dependency bumps).
+  final int botCommits;
+
   /// Commit count per human author name.
   final Map<String, int> authors;
 
   /// Count of those commits' PRs per human reviewer login.
   final Map<String, int> reviewers;
 
-  /// Share of this piece's PR-linked commits the busiest reviewer reviewed.
+  /// Share of this piece's known human-authored PRs the busiest reviewer
+  /// reviewed, or null below [kMinPrsForShare] PRs.
   final double? topReviewerShare;
 
   /// Days since any commit touched it, ever; null if never.
@@ -119,6 +149,7 @@ final class PieceOwnership {
   Map<String, Object?> toJson() => {
     'piece': piece,
     'commits': commits,
+    'bot_commits': botCommits,
     'authors': authors,
     'reviewers': reviewers,
     'top_reviewer_share': topReviewerShare,
@@ -129,7 +160,10 @@ final class PieceOwnership {
 
 /// Builds ownership for each of [pieces] from window [commits].
 ///
-/// [reviewersByPr] maps PR numbers to their human reviewers;
+/// [reviewersByPr] maps the PRs fetched for the window to their human
+/// reviewers, and [botPrs] lists those a bot opened. Commits whose PR was
+/// not fetched (opened before the window) don't count toward reviewer
+/// shares.
 /// [lastTouched] maps each piece to its most recent commit date ever.
 /// Pieces with no commits in the window are kept: they are the ones most
 /// likely to be unowned. Results are sorted by commits, busiest first.
@@ -137,10 +171,13 @@ List<PieceOwnership> ownershipOf(
   List<String> pieces, {
   required List<GitCommit> commits,
   required Map<int, Set<String>> reviewersByPr,
+  required Set<int> botPrs,
   required Map<String, DateTime?> lastTouched,
   required List<(String, List<String>)>? codeowners,
   required DateTime now,
 }) {
+  bool isBot(GitCommit c) =>
+      botPrs.contains(prNumberOf(c.subject)) || isBotCommitter(c);
   final result = [
     for (final piece in pieces)
       _pieceOwnership(
@@ -150,6 +187,7 @@ List<PieceOwnership> ownershipOf(
             if (c.files.any((f) => inPiece(f, piece))) c,
         ],
         reviewersByPr: reviewersByPr,
+        isBot: isBot,
         lastTouched: lastTouched[piece],
         codeowners: codeowners,
         now: now,
@@ -158,25 +196,42 @@ List<PieceOwnership> ownershipOf(
   return result;
 }
 
+/// Whether a commit's git identity looks automated: a bot login as the
+/// name, or a noreply `[bot]` or autoroll address.
+bool isBotCommitter(GitCommit c) {
+  final email = c.email.toLowerCase();
+  return isBotLogin(c.author) ||
+      email.contains('[bot]@') ||
+      email.contains('autoroll') ||
+      email.split('@').first.endsWith('bot');
+}
+
 PieceOwnership _pieceOwnership(
   String piece,
   List<GitCommit> touching, {
   required Map<int, Set<String>> reviewersByPr,
+  required bool Function(GitCommit) isBot,
   required DateTime? lastTouched,
   required List<(String, List<String>)>? codeowners,
   required DateTime now,
 }) {
-  final prs = {for (final c in touching) ?prNumberOf(c.subject)};
-  final reviewers = countBy([for (final n in prs) ...?reviewersByPr[n]]);
+  final human = [
+    for (final c in touching)
+      if (!isBot(c)) c,
+  ];
+  final prs = {
+    for (final c in human)
+      if (prNumberOf(c.subject) case final n? when reviewersByPr.containsKey(n))
+        n,
+  };
+  final reviewers = countBy([for (final n in prs) ...reviewersByPr[n]!]);
   return PieceOwnership(
     piece: piece,
     commits: touching.length,
-    authors: countBy([
-      for (final c in touching)
-        if (!isBotLogin(c.author)) c.author,
-    ]),
+    botCommits: touching.length - human.length,
+    authors: countBy(human.map((c) => c.author)),
     reviewers: reviewers,
-    topReviewerShare: prs.isEmpty || reviewers.isEmpty
+    topReviewerShare: prs.length < kMinPrsForShare || reviewers.isEmpty
         ? null
         : reviewers.values.first / prs.length,
     lastTouchedDays: lastTouched == null ? null : daysBetween(lastTouched, now),

@@ -260,8 +260,9 @@ final class RepoHealthCollector {
     final pieces = await _pieces(roots);
     final commits = parseGitLog(
       await _git([
-        'log', '--first-parent', '--since=${since.toIso8601String()}', //
-        '--format=%x1e%an%x1f%cI%x1f%s', '--name-only',
+        'log', '--first-parent', '--no-renames', //
+        '--since=${since.toIso8601String()}',
+        '--format=$kGitLogFormat', '--name-only',
       ]),
     );
     final lastTouched = <String, DateTime?>{
@@ -279,6 +280,14 @@ final class RepoHealthCollector {
         for (final pr in prs)
           if (pr['number'] case final int n) n: humanReviewersOf(pr),
       },
+      botPrs: {
+        for (final pr in prs)
+          if ((pr['number'], isBotAuthor(pr['author'])) case (
+            final int n,
+            true,
+          ))
+            n,
+      },
       lastTouched: lastTouched,
       codeowners: await _codeowners(),
       now: _now,
@@ -294,7 +303,7 @@ final class RepoHealthCollector {
   Future<List<String>> _subdirectories(String root) async {
     final rel = p.posix.normalize(root);
     final result = await _runSafely('git', [
-      '-C', clonePath, 'ls-tree', 'HEAD', //
+      '-C', clonePath, 'ls-tree', '-z', 'HEAD', //
       if (rel != '.') '$rel/',
     ]);
     if (result.exitCode != 0 || '${result.stdout}'.trim().isEmpty) {
@@ -302,11 +311,15 @@ final class RepoHealthCollector {
     }
     final dirs = <String>[];
     var hasFiles = false;
-    for (final line in LineSplitter.split('${result.stdout}')) {
+    for (final line in '${result.stdout}'.split('\x00')) {
       // `<mode> <type> <sha>\t<path>`
       if (line.split('\t') case [final meta, final path]
           when !p.posix.basename(path).startsWith('.')) {
-        if (meta.split(' ').elementAtOrNull(1) == 'tree') {
+        // Submodules (`commit`) are pieces like directories.
+        if (const {
+          'tree',
+          'commit',
+        }.contains(meta.split(' ').elementAtOrNull(1))) {
           dirs.add(path);
         } else {
           hasFiles = true;
@@ -350,7 +363,7 @@ final class RepoHealthCollector {
   }
 
   Future<String> _git(List<String> args) =>
-      _run('git', ['-C', clonePath, ...args]);
+      _run('git', ['-C', clonePath, '-c', 'core.quotePath=false', ...args]);
 
   Future<List<Map<String, Object?>>> _ghList(List<String> args) async {
     final decoded = await _ghJson(args);

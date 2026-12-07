@@ -86,17 +86,22 @@ yours.
    match what CI enforces. List checks CI runs that the docs omit, and steps
    the docs require that CI cannot check.
 4. **Ownership per piece.** First check `prs.top_reviewer_share`. At 0.8
-   or above, one person reviews nearly everything, and the per-piece view
-   only repeats that (on skills_lint every piece was the same reviewer).
-   Report the single owner as the finding and skip the per-piece table.
-   Below 0.8, read `ownership`: it is where a reassuring repo-wide number
-   hides pieces one person carries (on flutter/flutter, a repo-wide 0.08
-   hid 34 pieces at 0.3–0.6) and dormant pieces nobody owns. For each piece
-   that stands out: who changed and reviewed it, when it was last touched,
-   whether it has tests, and whether CODEOWNERS names a human who actually
-   reviews it (a bot or agent account, or someone who never reviews, is not
-   an owner). Also check who files issues and whether users have a way to
-   (templates, labels, a documented channel).
+   or above, one person reviews nearly everything, and per-piece reviewer
+   columns only repeat that (on skills_lint every piece was the same
+   reviewer): report the single owner, drop the reviewer columns, but still
+   list dormant pieces and CODEOWNERS mismatches, which don't depend on who
+   reviews. Below 0.8, read the full `ownership` list: it is where a
+   reassuring repo-wide number hides pieces one person carries (on
+   flutter/flutter a repo-wide 0.08 hid 37 pieces at 0.3–0.8) and dormant
+   pieces nobody owns. `top_reviewer_share` is null for pieces with fewer
+   than 5 human PRs, and `bot_commits` separates autorollers from people.
+   For each piece that stands out: who changed and reviewed it, when it was
+   last touched, whether it has tests, and whether CODEOWNERS names a human
+   who actually reviews it (a bot or agent account, or someone who never
+   reviews, is not an owner). CODEOWNERS matching is per directory and skips
+   file globs, so a missing owner may be a gap in matching. Also check who
+   files issues and whether users have a way to (templates, labels, a
+   documented channel).
 5. **Written contracts.** For each external contract (rule behavior, config
    schema, output formats, exit codes, versioning policy), check that it is
    documented and that a test fails if a contributor breaks it.

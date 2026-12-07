@@ -56,7 +56,8 @@ DateTime? _date(Object? raw) =>
 String _login(Object? author) =>
     author is Map ? (author['login'] as String? ?? 'ghost') : 'ghost';
 
-bool _isBotAuthor(Object? author) =>
+/// Whether a `gh --json` author object is a bot.
+bool isBotAuthor(Object? author) =>
     (author is Map && author['is_bot'] == true) || isBotLogin(_login(author));
 
 bool _createdSince(Map<String, Object?> item, DateTime since) {
@@ -168,10 +169,10 @@ final class PrStats {
       mergedWithoutReview: merged
           .where((pr) => humanReviewersOf(pr).isEmpty)
           .length,
-      botAuthored: inWindow.where((pr) => _isBotAuthor(pr['author'])).length,
+      botAuthored: inWindow.where((pr) => isBotAuthor(pr['author'])).length,
       authors: countBy([
         for (final pr in inWindow)
-          if (!_isBotAuthor(pr['author'])) _login(pr['author']),
+          if (!isBotAuthor(pr['author'])) _login(pr['author']),
       ]),
       reviewers: reviewerCounts,
       topReviewerShare: merged.isEmpty || reviewerCounts.isEmpty

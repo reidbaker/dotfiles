@@ -19,7 +19,7 @@ Future<void> main(List<String> args) async {
     ..addOption(
       'limit',
       defaultsTo: '$kListLimit',
-      help: 'Max PRs and issues to fetch per list.',
+      help: 'Max PRs or issues per search slice (GitHub caps it at 1000).',
     )
     ..addOption('workflow', help: 'Limit CI runs to this workflow file.')
     ..addMultiOption(

@@ -258,7 +258,7 @@ void _collectorTests() {
       );
       final gitSubcommands = calls
           .where((c) => c.first == 'git')
-          .map((c) => c[3])
+          .map((c) => c[c[3] == '-c' ? 5 : 3])
           .toSet();
       expect(gitSubcommands, {
         'for-each-ref',
@@ -270,6 +270,12 @@ void _collectorTests() {
       expect(
         calls.firstWhere((c) => c.contains('log')),
         containsAllInOrder(['--first-parent', 'v0.2..HEAD']),
+      );
+      expect(
+        calls.firstWhere(
+          (c) => c.contains('--first-parent') && c.contains('--name-only'),
+        ),
+        contains('--no-renames'),
       );
     });
 
@@ -300,10 +306,12 @@ void _collectorTests() {
       expect((json['ownership']! as List).map((o) => (o as Map)['piece']), [
         '*',
         'lib',
+        'sub',
       ]);
-      expect((json['ownership']! as List).last, {
+      expect((json['ownership']! as List)[1], {
         'piece': 'lib',
         'commits': 0,
+        'bot_commits': 0,
         'authors': <String, int>{},
         'reviewers': <String, int>{},
         'top_reviewer_share': null,
@@ -395,8 +403,8 @@ const _workflow = 'jobs:\n  cov:\n    with:\n      min_coverage: 73\n';
     }
     return (
       0,
-      '040000 tree aaa\t.github\n040000 tree bbb\tlib\n'
-          '100644 blob ccc\tREADME.md\n',
+      '040000 tree aaa\t.github\x00040000 tree bbb\tlib\x00'
+          '100644 blob ccc\tREADME.md\x00160000 commit ddd\tsub\x00',
     );
   }
   return (0, _gitOut(args));
