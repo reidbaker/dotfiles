@@ -6,10 +6,17 @@ void main() {
   late MemoryFileSystem fs;
   const root = '/repo';
 
-  void write(String path, int chars, {String char = 'a'}) {
+  const alwaysOn = '---\ntrigger: always_on\n---\n';
+
+  /// Writes [chars] characters to [path]. Rule files get `trigger:
+  /// always_on` frontmatter on top, which is not counted in [chars] tests
+  /// below because they compare against totals computed the same way.
+  void write(String path, int chars, {String char = 'a', String? head}) {
+    final isRule = path.startsWith('.agents/rules/') && path.endsWith('.md');
+    final prefix = head ?? (isRule ? alwaysOn : '');
     fs.file('$root/$path')
       ..createSync(recursive: true)
-      ..writeAsStringSync(char * chars);
+      ..writeAsStringSync(prefix + char * (chars - prefix.length));
   }
 
   setUp(() => fs = MemoryFileSystem());
@@ -79,7 +86,7 @@ void main() {
 
   test('skips rules that rules_config.json does not enable', () {
     write('AGENTS.md', 10);
-    write('.agents/rules/listed.md', 10);
+    write('.agents/rules/listed.md', 30);
     write('.agents/rules/unlisted-draft.md', 1000);
     fs
         .file('$root/.agents/rules/rules_config.json')
@@ -88,7 +95,7 @@ void main() {
     final report = measureAgentDocs(fs, root, alwaysLoadedCap: 100);
 
     expect(report.ok, isTrue);
-    expect(report.alwaysLoadedChars, 20);
+    expect(report.alwaysLoadedChars, 40);
   });
 
   test('checks the larger machine-scoped set, not both summed', () {
@@ -110,5 +117,39 @@ void main() {
       'AGENTS.md',
       '.agents/rules/cloudtop-only.md',
     ]);
+  });
+
+  test('counts only always_on rules and validates rule frontmatter', () {
+    write('AGENTS.md', 10);
+    write('.agents/rules/on.md', 50);
+    write(
+      '.agents/rules/lazy.md',
+      500,
+      head: '---\ntrigger: model_decision\ndescription: "When needed."\n---\n',
+    );
+    write('.agents/rules/inert.md', 500, head: '');
+    write(
+      '.agents/rules/no-desc.md',
+      100,
+      head: '---\ntrigger: model_decision\n---\n',
+    );
+    write(
+      '.agents/rules/bad-trigger.md',
+      100,
+      head: '---\ntrigger: sometimes\n---\n',
+    );
+    write('.agents/rules/no-glob.md', 100, head: '---\ntrigger: glob\n---\n');
+
+    final report = measureAgentDocs(fs, root, alwaysLoadedCap: 100);
+
+    expect(report.alwaysLoadedChars, 60);
+    expect(report.alwaysLoadedFiles, ['AGENTS.md', '.agents/rules/on.md']);
+    expect(report.frontmatterErrors.map((e) => e.split(':').first), [
+      '.agents/rules/bad-trigger.md',
+      '.agents/rules/inert.md',
+      '.agents/rules/no-desc.md',
+      '.agents/rules/no-glob.md',
+    ]);
+    expect(report.ok, isFalse);
   });
 }

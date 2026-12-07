@@ -1,6 +1,11 @@
+---
+trigger: model_decision
+description: "Use when writing or reviewing PRs that drop or change user-relied behavior, accept regressions, or migrate legacy build or API paths."
+---
+
 # Behavior-changing PRs and migrations
 
-Background: flutter/flutter#193693 shipped a known regression (split APKs shared a versionCode when it was set only in the manifest), disclosed only in a thread reply.
+Background: flutter/flutter#193693 merged a known regression (split APKs shared a versionCode when it was set only in the manifest); the description called it a warning, not a break.
 
 - **Disclose every trade-off at the top.** If a PR knowingly drops or changes behavior that users relied on, post a top-level PR comment (or a PR-description section) titled "Breaks for users". For each case, say who is affected, what they see (wrong artifact, build failure, or warning), and the workaround. A thread reply or a KDoc note is not enough.
 - **Pin each trade-off with a test.** Every documented "not supported" or "not offset" case gets a test that asserts the actual output, not just that a warning was logged. If the output is a wrong artifact that Play or users would reject, it should fail the build by default, not log a warning.

@@ -1,3 +1,8 @@
+---
+trigger: model_decision
+description: "Use when modifying shared skills, rules, personas, sync tooling, or external skill configs to keep Mac and Cloudtop in sync."
+---
+
 # Cross-machine sync (Mac and Cloudtop)
 
 - When you modify shared skills, rules, personas, or sync tooling, keep both the Mac and the Cloudtop in sync without waiting to be asked:
