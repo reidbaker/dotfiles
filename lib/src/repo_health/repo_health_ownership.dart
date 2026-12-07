@@ -54,15 +54,18 @@ GitCommit? _parseCommit(String record) {
 }
 
 /// Whether repo-relative [file] belongs to [piece]. A piece is a directory,
-/// or `<dir>/*` (or `*` at the top level) for the files directly in `<dir>`.
-bool inPiece(String file, String piece) {
-  if (piece == '*') return !file.contains('/');
+/// a submodule, or `<dir>/*` (or `*` at the top level) for the files directly
+/// in `<dir>`. Paths in [submodules] are excluded from loose-file pieces so
+/// submodule bumps belong only to their own submodule piece.
+bool inPiece(String file, String piece, {Set<String> submodules = const {}}) {
+  if (piece == '*') return !file.contains('/') && !submodules.contains(file);
   if (piece.endsWith('/*')) {
     final dir = piece.substring(0, piece.length - 2);
     return file.startsWith('$dir/') &&
-        !file.substring(dir.length + 1).contains('/');
+        !file.substring(dir.length + 1).contains('/') &&
+        !submodules.contains(file);
   }
-  return file.startsWith('$piece/');
+  return file == piece || file.startsWith('$piece/');
 }
 
 /// Parses a CODEOWNERS file into `(pattern, owners)` rules, in file order.
@@ -90,12 +93,13 @@ List<String> ownersOf(String piece, List<(String, List<String>)> rules) {
   return owners;
 }
 
+const Set<String> _matchAllPatterns = {'*', '**', '/**', '/**/*'};
+
 bool _ruleMatches(String pattern, String piece) {
-  if (pattern == '*') return true;
-  final shallow = pattern.endsWith('/*') && !pattern.endsWith('/**');
-  final body = pattern
-      .replaceFirst(RegExp(r'/\*\*?$'), '')
-      .replaceFirst(RegExp(r'/$'), '');
+  if (_matchAllPatterns.contains(pattern)) return true;
+  final recursiveGlob = pattern.endsWith('/**/*') || pattern.endsWith('/**');
+  final shallow = !recursiveGlob && pattern.endsWith('/*');
+  final body = pattern.replaceFirst(RegExp(r'(/\*\*/\*|/\*\*?|/)$'), '');
   if (body.contains('*')) return false;
   final anchored = body.startsWith('/') || body.contains('/');
   final dir = body.replaceFirst(RegExp(r'^/'), '');
@@ -175,6 +179,7 @@ List<PieceOwnership> ownershipOf(
   required Map<String, DateTime?> lastTouched,
   required List<(String, List<String>)>? codeowners,
   required DateTime now,
+  Set<String> submodules = const {},
 }) {
   bool isBot(GitCommit c) =>
       botPrs.contains(prNumberOf(c.subject)) || isBotCommitter(c);
@@ -184,7 +189,8 @@ List<PieceOwnership> ownershipOf(
         piece,
         [
           for (final c in commits)
-            if (c.files.any((f) => inPiece(f, piece))) c,
+            if (c.files.any((f) => inPiece(f, piece, submodules: submodules)))
+              c,
         ],
         reviewersByPr: reviewersByPr,
         isBot: isBot,
@@ -197,13 +203,13 @@ List<PieceOwnership> ownershipOf(
 }
 
 /// Whether a commit's git identity looks automated: a bot login as the
-/// name, or a noreply `[bot]` or autoroll address.
+/// name or email local-part, or a noreply `[bot]` address.
 bool isBotCommitter(GitCommit c) {
   final email = c.email.toLowerCase();
+  final localPart = email.split('@').first;
   return isBotLogin(c.author) ||
       email.contains('[bot]@') ||
-      email.contains('autoroll') ||
-      email.split('@').first.endsWith('bot');
+      isBotLogin(localPart);
 }
 
 PieceOwnership _pieceOwnership(

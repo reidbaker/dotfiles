@@ -180,8 +180,9 @@ final class RepoHealthCollector {
     final cap = listLimit < kSearchCap ? listLimit : kSearchCap;
     final byNumber = <Object?, Map<String, Object?>>{};
     var cut = false;
-    for (var start = since; start.isBefore(_now);) {
-      final end = start.add(const Duration(days: kSliceDays));
+    for (var start = since; !start.isAfter(_now);) {
+      final candidateEnd = start.add(const Duration(days: kSliceDays));
+      final end = candidateEnd.isAfter(_now) ? _now : candidateEnd;
       final slice = await _ghList([
         kind, 'list', '-R', repo, '--state', 'all', '--limit', '$cap', //
         '--search', 'created:${_day(start)}..${_day(end)}', '--json', fields,
@@ -257,7 +258,7 @@ final class RepoHealthCollector {
     required List<Map<String, Object?>> prs,
     required DateTime since,
   }) async {
-    final pieces = await _pieces(roots);
+    final (pieces, submodules) = await _pieces(roots);
     final commits = parseGitLog(
       await _git([
         'log', '--first-parent', '--no-renames', //
@@ -269,7 +270,9 @@ final class RepoHealthCollector {
       for (final piece in pieces)
         piece: DateTime.tryParse(
           (await _git([
-            'log', '-1', '--format=%cI', '--', ':(glob)$piece', //
+            'log', '-1', '--first-parent', '--format=%cI', '--', //
+            ':(glob)$piece',
+            ..._submoduleExcludes(piece, submodules),
           ])).trim(),
         ),
     };
@@ -291,16 +294,36 @@ final class RepoHealthCollector {
       lastTouched: lastTouched,
       codeowners: await _codeowners(),
       now: _now,
+      submodules: submodules,
     );
   }
 
-  Future<List<String>> _pieces(List<String> roots) async =>
-      [for (final root in roots) ...await _subdirectories(root)]..sort();
+  /// Excludes sibling submodules from loose-file `:(glob)` pathspecs so
+  /// submodule bumps don't update `*` or `<dir>/*`.
+  List<String> _submoduleExcludes(String piece, Set<String> submodules) {
+    if (piece != '*' && !piece.endsWith('/*')) return const [];
+    return [
+      for (final sub in submodules)
+        if (inPiece(sub, piece)) ':!$sub',
+    ];
+  }
 
-  /// Each visible subdirectory of [root] at HEAD, plus `<root>/*` when
-  /// [root] holds files directly, so loose files get an owner too. Reads the
-  /// git tree, so a `--no-checkout` or blobless clone works.
-  Future<List<String>> _subdirectories(String root) async {
+  Future<(List<String>, Set<String>)> _pieces(List<String> roots) async {
+    final pieces = <String>[];
+    final submodules = <String>{};
+    for (final root in roots) {
+      final (subPieces, subModules) = await _subdirectories(root);
+      pieces.addAll(subPieces);
+      submodules.addAll(subModules);
+    }
+    pieces.sort();
+    return (pieces, submodules);
+  }
+
+  /// Each visible subdirectory or submodule of [root] at HEAD, plus `<root>/*`
+  /// when [root] holds files directly, so loose files get an owner too. Reads
+  /// the git tree, so a `--no-checkout` or blobless clone works.
+  Future<(List<String>, Set<String>)> _subdirectories(String root) async {
     final rel = p.posix.normalize(root);
     final result = await _runSafely('git', [
       '-C', clonePath, 'ls-tree', '-z', 'HEAD', //
@@ -310,23 +333,24 @@ final class RepoHealthCollector {
       throw RepoHealthException('--pieces $root', 'not a directory at HEAD');
     }
     final dirs = <String>[];
+    final submodules = <String>{};
     var hasFiles = false;
     for (final line in '${result.stdout}'.split('\x00')) {
       // `<mode> <type> <sha>\t<path>`
       if (line.split('\t') case [final meta, final path]
           when !p.posix.basename(path).startsWith('.')) {
-        // Submodules (`commit`) are pieces like directories.
-        if (const {
-          'tree',
-          'commit',
-        }.contains(meta.split(' ').elementAtOrNull(1))) {
+        final type = meta.split(' ').elementAtOrNull(1);
+        if (type == 'tree') {
           dirs.add(path);
+        } else if (type == 'commit') {
+          dirs.add(path);
+          submodules.add(path);
         } else {
           hasFiles = true;
         }
       }
     }
-    return [...dirs, if (hasFiles) rel == '.' ? '*' : '$rel/*'];
+    return ([...dirs, if (hasFiles) rel == '.' ? '*' : '$rel/*'], submodules);
   }
 
   Future<List<(String, List<String>)>?> _codeowners() async {

@@ -11,9 +11,11 @@ final _now = DateTime.utc(2026, 12, 1);
 Map<String, Object?> _pr(
   String author,
   String created, {
+  int number = 1,
   String? merged,
   List<String> reviewers = const [],
 }) => {
+  'number': number,
   'author': {'login': author},
   'createdAt': created,
   'mergedAt': merged,
@@ -121,24 +123,45 @@ void _statsTests() {
       expect(stats.topReviewerShare, isNull);
     });
 
-    test('keeps bots out of reviewers and human authors', () {
+    test('keeps bots out of reviewers, human authors and review shares', () {
       final stats = PrStats.from([
         _pr(
           'app/dependabot',
           '2026-11-02T00:00:00Z',
+          number: 1,
           merged: '2026-11-03T00:00:00Z',
           reviewers: ['gemini-code-assist', 'fluttergithubbot'],
         ),
         _pr(
+          'engine-flutter-autoroll',
+          '2026-11-03T00:00:00Z',
+          number: 2,
+          merged: '2026-11-03T01:00:00Z',
+          reviewers: ['fluttergithubbot'],
+        ),
+        _pr(
+          'flutteractionsbot',
+          '2026-11-03T02:00:00Z',
+          number: 3,
+          merged: '2026-11-03T03:00:00Z',
+        ),
+        _pr(
           'reid',
           '2026-11-04T00:00:00Z',
+          number: 4,
           merged: '2026-11-05T00:00:00Z',
           reviewers: ['github-actions[bot]', 'pat'],
         ),
+        _pr(
+          'talbot',
+          '2026-11-05T00:00:00Z',
+          number: 5,
+          merged: '2026-11-06T00:00:00Z',
+        ),
       ], since: since);
 
-      expect(stats.botAuthored, 1);
-      expect(stats.authors, {'reid': 1});
+      expect(stats.botAuthored, 3);
+      expect(stats.authors, {'reid': 1, 'talbot': 1});
       expect(stats.reviewers, {'pat': 1});
       expect(stats.mergedWithoutReview, 1);
       expect(stats.topReviewerShare, 0.5);
@@ -188,13 +211,15 @@ void _statsTests() {
       'updatedAt': DateTime.utc(2026, 11, 2, 0, minutes).toIso8601String(),
     };
 
-    test('counts timeouts as failures and ignores unfinished or cancelled', () {
+    test('counts only passes and failures, ignoring skipped or pending', () {
       final stats = CiStats.from([
         run('success', 10),
         run('failure', 20),
         run('timed_out', 30),
         run('cancelled', 1),
         run('skipped', 0),
+        run('action_required', 0),
+        run('stale', 0),
         {'conclusion': '', 'createdAt': '2026-11-03T00:00:00Z'},
       ]);
 
@@ -277,7 +302,34 @@ void _collectorTests() {
         ),
         contains('--no-renames'),
       );
+      final lastTouchedStar = calls.firstWhere(
+        (c) => c.contains('-1') && c.contains(':(glob)*'),
+      );
+      expect(
+        lastTouchedStar,
+        containsAllInOrder(['--first-parent', '--format=%cI']),
+      );
+      expect(lastTouchedStar, contains(':!sub'));
     });
+
+    test(
+      'includes _now when windowDays is a multiple of 7 and dedups slices',
+      () async {
+        final sliceCalls = <String>[];
+        final report = await RepoHealthCollector(
+          repo: 'o/r',
+          clonePath: clone.path,
+          now: DateTime.utc(2026, 12, 7, 18),
+          runner: _sliceDedupRunner(sliceCalls),
+        ).collect(windowDays: 7);
+
+        expect(sliceCalls, [
+          'created:2026-11-30..2026-12-06',
+          'created:2026-12-07..2026-12-07',
+        ]);
+        expect(report.prs.opened, 3);
+      },
+    );
 
     // Month-over-month diffs compare metrics.json field by field, so a
     // renamed or removed field must fail here rather than read as "no
@@ -428,6 +480,7 @@ String _ghOut(List<String> args, {required int listSize}) {
         _pr(
           'agent',
           '2026-11-02T00:00:00Z',
+          number: i + 1,
           merged: '2026-11-03T00:00:00Z',
           reviewers: ['reid'],
         ),
@@ -451,3 +504,26 @@ void _expectReadOnlyGh(List<List<String>> gh) {
     expect(verb, anyOf('list', '-X GET'), reason: c.join(' '));
   }
 }
+
+CommandRunner _sliceDedupRunner(List<String> sliceCalls) => (exe, args) async {
+  if (exe == 'git') {
+    final (code, out) = _gitResult(args);
+    return ProcessResult(0, code, out, '');
+  }
+  if (args.first == 'api') return ProcessResult(0, 0, '{"total_count": 0}', '');
+  if (args.first == 'pr') {
+    final search = args[args.indexOf('--search') + 1];
+    sliceCalls.add(search);
+    final body = search.startsWith('created:2026-11-30')
+        ? [
+            _pr('a', '2026-12-01T00:00:00Z', number: 10),
+            _pr('b', '2026-12-06T00:00:00Z', number: 11),
+          ]
+        : [
+            _pr('b', '2026-12-06T00:00:00Z', number: 11),
+            _pr('c', '2026-12-07T12:00:00Z', number: 12),
+          ];
+    return ProcessResult(0, 0, jsonEncode(body), '');
+  }
+  return ProcessResult(0, 0, '[]', '');
+};

@@ -40,14 +40,19 @@ Map<String, int> countBy(Iterable<String> keys) {
 /// Whole days between [from] and [to].
 int daysBetween(DateTime from, DateTime to) => to.difference(from).inDays;
 
+const Set<String> _extraBotLogins = {'flutteractionsbot'};
+
 /// Whether [login] is an automated account: a `[bot]` suffix, a GitHub App
-/// (`app/...` in `gh --json` output), or a known bot login shared with
-/// `pr_triage`.
+/// (`app/...` in `gh --json` output), an autoroller or `-bot` account, or a
+/// known bot login shared with `pr_triage`.
 bool isBotLogin(String login) {
   final lower = login.toLowerCase();
   return lower.endsWith('[bot]') ||
       lower.startsWith('app/') ||
-      kBotReviewerLogins.contains(lower);
+      lower.contains('autoroll') ||
+      lower.endsWith('-bot') ||
+      kBotReviewerLogins.contains(lower) ||
+      _extraBotLogins.contains(lower);
 }
 
 DateTime? _date(Object? raw) =>
@@ -143,9 +148,9 @@ final class ReleaseStats {
   };
 }
 
-/// Who writes and who reviews pull requests. Bots are kept out of the
-/// reviewer counts, so a bot never looks like the bus factor and a PR whose
-/// only review came from a bot counts as unreviewed.
+/// Who writes and who reviews pull requests. Bots are kept out of human
+/// author, reviewer, and review-share counts so auto-merged autorollers
+/// neither inflate `merged_without_review` nor dilute `top_reviewer_share`.
 final class PrStats {
   /// Computes authorship and review spread for PRs created on or after
   /// [since], from `gh pr list --json number,author,createdAt,mergedAt,reviews`.
@@ -161,12 +166,16 @@ final class PrStats {
       for (final pr in inWindow)
         if (_date(pr['mergedAt']) != null) pr,
     ];
-    final reviewers = [for (final pr in merged) ...humanReviewersOf(pr)];
+    final humanMerged = [
+      for (final pr in merged)
+        if (!isBotAuthor(pr['author'])) pr,
+    ];
+    final reviewers = [for (final pr in humanMerged) ...humanReviewersOf(pr)];
     final reviewerCounts = countBy(reviewers);
     return PrStats._(
       opened: inWindow.length,
       merged: merged.length,
-      mergedWithoutReview: merged
+      mergedWithoutReview: humanMerged
           .where((pr) => humanReviewersOf(pr).isEmpty)
           .length,
       botAuthored: inWindow.where((pr) => isBotAuthor(pr['author'])).length,
@@ -175,9 +184,9 @@ final class PrStats {
           if (!isBotAuthor(pr['author'])) _login(pr['author']),
       ]),
       reviewers: reviewerCounts,
-      topReviewerShare: merged.isEmpty || reviewerCounts.isEmpty
+      topReviewerShare: humanMerged.isEmpty || reviewerCounts.isEmpty
           ? null
-          : reviewerCounts.values.first / merged.length,
+          : reviewerCounts.values.first / humanMerged.length,
     );
   }
 
@@ -197,7 +206,7 @@ final class PrStats {
   /// Of those, how many merged.
   final int merged;
 
-  /// Merged PRs with no human review other than their author's.
+  /// Human-authored merged PRs with no human review other than their author's.
   final int mergedWithoutReview;
 
   /// PRs in the window opened by bots (dependency bumps and the like).
@@ -206,11 +215,11 @@ final class PrStats {
   /// PR count per human author login.
   final Map<String, int> authors;
 
-  /// Merged-PR count per human reviewer login (each once per PR).
+  /// Human-authored merged-PR count per human reviewer login (each once per PR).
   final Map<String, int> reviewers;
 
-  /// Share of merged PRs the busiest human reviewer reviewed: a bus-factor
-  /// signal.
+  /// Share of human-authored merged PRs the busiest human reviewer reviewed:
+  /// a bus-factor signal.
   final double? topReviewerShare;
 
   /// JSON form for the CLI.
@@ -316,20 +325,22 @@ const Set<String> kFailedConclusions = {
   'startup_failure',
 };
 
-/// Run conclusions that say nothing about reliability.
-const Set<String> _ignoredConclusions = {'cancelled', 'skipped', 'neutral'};
+/// Run conclusions that represent a completed pass or failure. Everything
+/// else (`cancelled`, `skipped`, `neutral`, `action_required`, `stale`, or
+/// empty) is left out so unapproved fork runs and skipped jobs don't skew
+/// failure rates or durations.
+bool _isScoredConclusion(String c) =>
+    c == 'success' || kFailedConclusions.contains(c);
 
 /// CI reliability and speed.
 final class CiStats {
   /// Computes failure rate and duration from
-  /// `gh run list --json conclusion,createdAt,updatedAt`. Unfinished,
-  /// cancelled and skipped runs are left out.
+  /// `gh run list --json conclusion,createdAt,updatedAt`. Only runs that
+  /// passed or failed (including timeouts and startup failures) are counted.
   factory CiStats.from(List<Map<String, Object?>> runs) {
     final finished = [
       for (final r in runs)
-        if (r['conclusion'] case final String c
-            when c.isNotEmpty && !_ignoredConclusions.contains(c))
-          r,
+        if (r['conclusion'] case final String c when _isScoredConclusion(c)) r,
     ];
     final failures = finished
         .where((r) => kFailedConclusions.contains(r['conclusion']))

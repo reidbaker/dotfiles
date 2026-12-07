@@ -39,13 +39,17 @@ void main() {
     expect(commits.last.date, DateTime.utc(2026, 11, 21));
   });
 
-  test('inPiece matches directories and loose-file pieces', () {
+  test('inPiece matches directories, submodules and loose-file pieces', () {
     expect(inPiece('lib/src/rules/a.dart', 'lib/src/rules'), isTrue);
     expect(inPiece('lib/src/rulesx/a.dart', 'lib/src/rules'), isFalse);
     expect(inPiece('lib/src/a.dart', 'lib/src/*'), isTrue);
     expect(inPiece('lib/src/rules/a.dart', 'lib/src/*'), isFalse);
     expect(inPiece('README.md', '*'), isTrue);
     expect(inPiece('lib/a.dart', '*'), isFalse);
+    expect(inPiece('sub', 'sub'), isTrue);
+    expect(inPiece('deps/sub', 'deps/sub'), isTrue);
+    expect(inPiece('sub', '*', submodules: {'sub'}), isFalse);
+    expect(inPiece('deps/sub', 'deps/*', submodules: {'deps/sub'}), isFalse);
   });
 
   test('ownersOf uses the last matching CODEOWNERS rule', () {
@@ -69,6 +73,11 @@ lib/rules/** @rules
     expect(owner('docs/*', 'docs/*'), ['@o']);
     expect(owner('docs/*', 'docs/sub'), isEmpty, reason: 'not recursive');
     expect(owner('/*', '*'), ['@o']);
+    expect(owner('**', 'docs/sub'), ['@o']);
+    expect(owner('/**', 'docs/sub'), ['@o']);
+    expect(owner('/**/*', 'docs/sub'), ['@o']);
+    expect(owner('/engine/src/linux/**/*', 'engine/src/linux'), ['@o']);
+    expect(owner('/engine/src/linux/**/*', 'engine/src/linux/x'), ['@o']);
     expect(owner('build/', 'tools/build'), ['@o'], reason: 'unanchored');
     expect(owner('/build/', 'tools/build'), isEmpty, reason: 'anchored');
     expect(owner('*.md', 'docs'), isEmpty, reason: 'file globs skipped');
@@ -111,6 +120,10 @@ lib/rules/** @rules
     );
     expect(
       isBotCommitter(_commit('Reid', 's', [], email: 'r@google.com')),
+      isFalse,
+    );
+    expect(
+      isBotCommitter(_commit('Talbot', 's', [], email: 'talbot@google.com')),
       isFalse,
     );
   });
