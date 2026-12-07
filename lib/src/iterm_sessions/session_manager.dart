@@ -10,6 +10,7 @@ import 'package:dotfiles/src/iterm_sessions/process_lock.dart';
 import 'package:dotfiles/src/iterm_sessions/process_table.dart' show isJobTitle;
 import 'package:dotfiles/src/iterm_sessions/restore_planner.dart';
 import 'package:file/file.dart';
+import 'package:file/local.dart';
 import 'package:path/path.dart' as p;
 
 export 'package:dotfiles/src/iterm_sessions/history.dart'
@@ -88,7 +89,7 @@ class SessionManager {
        clock = clock ?? DateTime.now,
        selfPid = selfPid ?? pid,
        sleep = sleep ?? Future<void>.delayed,
-       tryLock = tryLock ?? tryHoldExclusiveLock;
+       tryLock = tryLock ?? _defaultTryLock(fs);
 
   final FileSystem fs;
   final String manifestPath;
@@ -335,11 +336,11 @@ class SessionManager {
   }
 
   Future<(RestorePlan, bool)> _planRestore(List<TabSpec> manifest) async {
-    final tabs = await _reader.read();
+    final (:tabs, :runningConversationIds) = await _reader.readState();
     final plan = planRestore(
       manifest: manifest,
       tabs: tabs,
-      runningConversationIds: await findOpenConversationIds(),
+      runningConversationIds: runningConversationIds,
     );
     return (plan, tabs.any((t) => t.activity == TabActivity.busy));
   }
@@ -666,4 +667,16 @@ int _runColor(List<String> rest, StringSink out, StringSink err) {
   }
   out.write(rgb.toOsc6Raw());
   return 0;
+}
+
+final _memoryLocks = Expando<Set<String>>('jtabs_memory_locks');
+
+/// Uses an OS file lock on [LocalFileSystem] and a filesystem-scoped in-memory
+/// set for non-local test filesystems so tests never touch the host disk.
+bool Function(String path) _defaultTryLock(FileSystem fs) {
+  if (fs is LocalFileSystem) return tryHoldExclusiveLock;
+  return (path) {
+    final held = _memoryLocks[fs] ??= <String>{};
+    return held.add(p.normalize(path));
+  };
 }

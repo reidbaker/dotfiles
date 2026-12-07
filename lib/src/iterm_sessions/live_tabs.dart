@@ -150,9 +150,14 @@ class LiveTabReader {
 
   /// Returns every iTerm2 session in order, or an empty list when iTerm2 is
   /// not running. Never launches iTerm2.
-  Future<List<LiveTab>> read() async {
+  Future<List<LiveTab>> read() async => (await readState()).tabs;
+
+  /// Returns every iTerm2 session in order along with every running Jetski
+  /// conversation ID, including plain `jetski` processes running outside
+  /// iTerm2 resolved via history.
+  Future<({List<LiveTab> tabs, Set<String> runningConversationIds})>
+  readState() async {
     final sessions = await _querySessions();
-    if (sessions.isEmpty) return const [];
     final ps = await readProcesses();
     final byPid = {for (final e in ps) e.pid: e};
     final ignorable = _selfAndJtabsAncestors(byPid);
@@ -168,10 +173,12 @@ class LiveTabReader {
     ]);
     final plain = _resolvePlain(ps, cwds);
 
-    return [
+    final tabs = [
       for (final (i, (tty, name)) in sessions.indexed)
         _toLiveTab(i, tty, name, classified[i], cwds, plain),
     ];
+    final running = {for (final e in ps) ?e.conversationId, ...plain.values};
+    return (tabs: tabs, runningConversationIds: running);
   }
 
   /// Returns every process from `ps`, or an empty list if `ps` fails.

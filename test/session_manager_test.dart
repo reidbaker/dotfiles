@@ -4,6 +4,7 @@ import 'package:dotfiles/src/iterm_sessions/live_tabs.dart'
     show parseSessionList;
 import 'package:dotfiles/src/iterm_sessions/process_table.dart';
 import 'package:dotfiles/src/iterm_sessions/session_manager.dart';
+import 'package:file/local.dart';
 import 'package:file/memory.dart';
 import 'package:test/test.dart';
 
@@ -152,6 +153,20 @@ void _parsingTests() {
       );
       expect(tab.colorName, 'yellow');
       expect(tab.rgb, const RgbColor(251, 188, 4));
+    });
+
+    test('isJtabs matches only the jtabs binary or jetski_tabs.dart', () {
+      PsEntry row(String command) => PsEntry(
+        pid: 1,
+        ppid: 0,
+        tty: '/dev/ttys002',
+        stat: 'S+',
+        elapsed: const Duration(seconds: 1),
+        command: command,
+      );
+      expect(row('vim /x/jtabs-reboot-restore/README.md').isJtabs, isFalse);
+      expect(row('$home/bin/jtabs restore').isJtabs, isTrue);
+      expect(row('dart run bin/jetski_tabs.dart restore').isJtabs, isTrue);
     });
   });
 
@@ -403,6 +418,40 @@ void _restoreTests() {
       final manager = managerFor(mac.run)..saveManifest(realManifest());
 
       await expectLater(manager.restore(), throwsA(isA<ProcessException>()));
+      expect(mac.restoreScripts, isEmpty);
+    });
+
+    test('skips a plain jetski already running outside iTerm2', () async {
+      final ts = now
+          .subtract(const Duration(minutes: 5))
+          .millisecondsSinceEpoch;
+      fs.file(historyPath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '{"display":"work","timestamp":$ts,"workspace":"$flutterWork",'
+          '"conversationId":"$cidFlutter"}\n',
+        );
+      final mac = FakeMac(
+        [FakeTab(tty: 'ttys002', name: 'zsh', cwd: flutterWork)],
+        extraPsRows: [
+          '900 1 ?? S 10:00 /usr/local/bin/jetski --dangerously-skip-permissions',
+        ],
+        extraCwds: {900: flutterWork},
+      );
+      final manager = managerFor(mac.run)
+        ..saveManifest([
+          const TabSpec(
+            name: 'Flutter',
+            workspace: flutterWork,
+            conversationId: cidFlutter,
+          ),
+        ]);
+
+      final plan = await manager.restore();
+
+      expect(plan.alreadyRunning.map((t) => t.conversationId), [cidFlutter]);
+      expect(plan.reuse, isEmpty);
+      expect(plan.open, isEmpty);
       expect(mac.restoreScripts, isEmpty);
     });
 
@@ -768,6 +817,8 @@ void _watchAndCliTests() {
       final dir = Directory.systemTemp.createTempSync('jtabs_lock_');
       addTearDown(() => dir.deleteSync(recursive: true));
       final path = '${dir.path}/watch.pid';
+      // Pre-seed a longer file to catch missing setPositionSync(0) NUL padding.
+      File(path).writeAsStringSync('999999999999999\n');
       final holder = await Process.start(Platform.resolvedExecutable, [
         'test/support/hold_lock.dart',
         path,
@@ -776,6 +827,11 @@ void _watchAndCliTests() {
           .transform(const SystemEncoding().decoder)
           .first;
       expect(ready.trim(), 'locked');
+      expect(
+        int.tryParse(File(path).readAsStringSync().trim()),
+        holder.pid,
+        reason: 'pid file must have no leading NUL bytes after truncate',
+      );
 
       // Run the check in another process too: locks are per process.
       Future<String> tryFromChild() async {
@@ -792,6 +848,54 @@ void _watchAndCliTests() {
       await holder.exitCode;
       expect(await tryFromChild(), 'locked');
     });
+
+    test(
+      'watch uses OS lock on LocalFileSystem and in-memory lock on MemoryFS',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('jtabs_watch_');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final localManager = SessionManager(
+          fs: const LocalFileSystem(),
+          manifestPath: '${dir.path}/jetski-tabs.json',
+          historyPath: '${dir.path}/history.jsonl',
+          runner: FakeMac([]).run,
+          clock: () => now,
+          sleep: (_) async {},
+        );
+        final code = await localManager.watch(
+          interval: const Duration(minutes: 5),
+          out: StringBuffer(),
+          err: StringBuffer(),
+          maxIterations: 0,
+        );
+        expect(code, 0);
+        expect(
+          int.tryParse(
+            File(localManager.watchLockPath).readAsStringSync().trim(),
+          ),
+          pid,
+        );
+
+        // MemoryFileSystem default tryLock must not touch the host disk.
+        final memManager = SessionManager(
+          fs: MemoryFileSystem(),
+          manifestPath: '/nonexistent_root_jtabs/m.json',
+          historyPath: '/nonexistent_root_jtabs/h.jsonl',
+          runner: FakeMac([]).run,
+          clock: () => now,
+          sleep: (_) async {},
+        );
+        expect(
+          await memManager.watch(
+            interval: const Duration(minutes: 5),
+            out: StringBuffer(),
+            err: StringBuffer(),
+            maxIterations: 0,
+          ),
+          0,
+        );
+      },
+    );
   });
 
   group('AppleScript & OSC 6 generation', () {
