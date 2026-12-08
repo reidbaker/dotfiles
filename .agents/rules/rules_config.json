@@ -21,6 +21,7 @@
     "quota-and-fan-out.md",
     "cross-machine-sync.md",
     "naming-people.md",
-    "behavior-changing-prs.md"
+    "behavior-changing-prs.md",
+    "coding-preferences.md"
   ]
 }

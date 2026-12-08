@@ -134,6 +134,9 @@ falsify:
 - The removed explicit dependency is not replaced by an implicit one, so the
   tasks can run out of order.
 - The new test passes against a deliberately broken implementation.
+- A new test adds copy-pasted boilerplate, unnecessary fake versions or inputs,
+  or a brittle assertion pinned to exact incidental output rather than the
+  behavior under test.
 - The retry path can be entered twice concurrently and double-increments.
 - The deleted test's coverage does not exist anywhere else in the tree.
 - A new diagnostic, error, or help message promises external CLI output or

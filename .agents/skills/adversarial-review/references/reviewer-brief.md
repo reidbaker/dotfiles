@@ -24,9 +24,11 @@ Investigate every hypothesis assigned in your task prompt. In addition (or when
 no explicit list is supplied), formulate and test concrete falsifiable
 hypotheses for your surface covering:
 
-1. **Behavioral, boundary, or test-mutation failures** — code paths where state,
-   ordering, concurrency, or error propagation breaks, or new tests that still
-   pass when the guarded condition is inverted or deleted.
+1. **Behavioral, boundary, or test-quality failures** — code paths where state,
+   ordering, concurrency, or error propagation breaks; new tests that still
+   pass when the guarded condition is inverted or deleted; or new tests with
+   copy-pasted boilerplate, unnecessary fake versions or inputs, or brittle
+   assertions pinned to exact incidental output rather than behavior.
 2. **Claims introduced by the change itself** — verify that external tools
    actually emit what any new diagnostic/error/help message promises; verify on
    `<base>` that any "existing repository convention" enforced by a new test or
