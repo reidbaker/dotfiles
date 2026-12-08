@@ -222,4 +222,90 @@ void main() {
     expect(res.exitCode, 64);
     expect(res.stderr, contains('--ready requires --pr'));
   });
+
+  test('accepts bare --pr number when --repo is provided', () async {
+    final res = await run([
+      '--repo',
+      'o/r',
+      '--pr',
+      '7',
+      '--review-log',
+      writeLog(head),
+    ]);
+    expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
+    expect(res.stdout, 'READY o/r#7\n');
+  });
+
+  test('exits 64 on invalid --top, --limit, or --threads --ready', () async {
+    await _expectUsageErrors(env, const [
+      ['--top', 'abc'],
+      ['--top', '-1'],
+      ['--limit', '0'],
+      ['--threads', '--ready', '--repo', 'o/r'],
+    ]);
+  });
+
+  test('accepts --top 0 and returns empty highlight lists', () async {
+    final configPath = '${dir.path}/config.yaml';
+    File(configPath).writeAsStringSync('accounts: [agent]\n');
+    File('${dir.path}/threads.json').writeAsStringSync(
+      jsonEncode({
+        'data': {
+          'search': {
+            'issueCount': 2,
+            'nodes': [
+              {
+                'number': 1,
+                'title': 'Authored PR',
+                'url': 'https://github.com/o/r/pull/1',
+                'repository': {'nameWithOwner': 'o/r'},
+                'author': {'login': 'agent'},
+                'mergeable': 'MERGEABLE',
+              },
+              {
+                'number': 2,
+                'title': 'Review PR',
+                'url': 'https://github.com/o/r/pull/2',
+                'repository': {'nameWithOwner': 'o/r'},
+                'author': {'login': 'teammate'},
+                'mergeable': 'MERGEABLE',
+              },
+            ],
+          },
+        },
+      }),
+    );
+    final res = await Process.run(Platform.resolvedExecutable, [
+      'run',
+      'bin/pr_triage.dart',
+      '--config',
+      configPath,
+      '--top',
+      '0',
+      '--pr',
+      'o/r#1',
+      '--pr',
+      'o/r#2',
+    ], environment: env);
+    expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
+    final payload = jsonDecode(res.stdout as String) as Map<String, dynamic>;
+    expect(payload['my_work'], hasLength(1));
+    expect(payload['review_queue'], hasLength(1));
+    expect(payload['top_my_work'], isEmpty);
+    expect(payload['top_review_queue'], isEmpty);
+  });
+}
+
+Future<void> _expectUsageErrors(
+  Map<String, String> env,
+  List<List<String>> cases,
+) async {
+  for (final args in cases) {
+    final res = await Process.run(Platform.resolvedExecutable, [
+      'run',
+      'bin/pr_triage.dart',
+      ...args,
+    ], environment: env);
+    expect(res.exitCode, 64, reason: '$args -> ${res.stdout}\n${res.stderr}');
+  }
 }

@@ -2,7 +2,8 @@ import 'dart:io';
 
 import '../github_cli.dart'
     show flattenSlurpedPages, ghGraphql, ghJson, nextPageCursor;
-import '../github_names.dart' show isBotAccount, loginOf;
+import '../github_names.dart'
+    show isBotAccount, isPrNumber, isRepoName, loginOf;
 import '../process_runner.dart';
 import 'github_fetcher.dart' show PrSpec;
 
@@ -638,9 +639,6 @@ DateTime? parseSince(String raw, DateTime now) {
   return d != null ? now.subtract(d) : DateTime.tryParse(trimmed);
 }
 
-final RegExp _repoPattern = RegExp(r'^[\w.-]+/[\w.-]+$');
-final RegExp _positiveIntPattern = RegExp(r'^[1-9]\d*$');
-
 /// Parses CLI options for `--threads` mode into [ThreadScanOptions], throwing
 /// [FormatException] on invalid usage.
 ThreadScanOptions parseThreadScanOptions({
@@ -654,7 +652,7 @@ ThreadScanOptions parseThreadScanOptions({
   required DateTime now,
 }) {
   var repo = rawRepo?.trim();
-  if (repo != null && !_repoPattern.hasMatch(repo)) {
+  if (repo != null && !isRepoName(repo)) {
     throw FormatException('--repo must be owner/name, got "$rawRepo".');
   }
   final prNumbers = <int>{};
@@ -693,7 +691,7 @@ ThreadScanOptions parseThreadScanOptions({
 }
 
 String? _addThreadPrSpec(String trimmed, String? repo, Set<int> prNumbers) {
-  if (_positiveIntPattern.hasMatch(trimmed)) {
+  if (isPrNumber(trimmed)) {
     prNumbers.add(int.parse(trimmed));
     return repo;
   }

@@ -10,7 +10,7 @@ const kRejectedExitCode = 64;
 /// read. `bin/gh_as` repeats this value.
 const kTokenUnavailableExitCode = 77;
 
-final _prPattern = RegExp(r'^[1-9][0-9]{0,9}$');
+const List<String> _post = ['api', '--method', 'POST', '--silent'];
 
 /// Why a wrapper refused or failed a request.
 class GhAsException implements Exception {
@@ -190,47 +190,32 @@ Future<List<List<String>>> planWrite(
   final target = args[3];
   final valid = action == WriteAction.approveForkRuns
       ? isFullSha(target)
-      : _prPattern.hasMatch(target);
+      : isPrNumber(target);
   if (!valid) {
     throw GhAsException('`$target` is not a ${action.target}');
   }
-  const post = ['api', '--method', 'POST', '--silent'];
   return switch (action) {
-    WriteAction.addCicdLabel => [
-      [...post, 'repos/$repo/issues/$target/labels', '-f', 'labels[]=CICD'],
-    ],
-    WriteAction.addAutosubmitLabel => [
-      [
-        ...post,
-        'repos/$repo/issues/$target/labels',
-        '-f',
-        'labels[]=autosubmit',
-      ],
-    ],
+    WriteAction.addCicdLabel => _addLabel(repo, target, 'CICD'),
+    WriteAction.addAutosubmitLabel => _addLabel(repo, target, 'autosubmit'),
     WriteAction.addCpStableLabel => _addLabel(repo, target, 'cp: stable'),
     WriteAction.addCpBetaLabel => _addLabel(repo, target, 'cp: beta'),
     WriteAction.addCpReviewLabel => _addLabel(repo, target, 'cp: review'),
     WriteAction.commentGcbrun => [
-      [...post, 'repos/$repo/issues/$target/comments', '-f', 'body=/gcbrun'],
+      [..._post, 'repos/$repo/issues/$target/comments', '-f', 'body=/gcbrun'],
     ],
     WriteAction.addSelfReviewer => [
       ['pr', 'edit', target, '-R', repo, '--add-reviewer', login],
     ],
     WriteAction.approveForkRuns => [
       for (final id in await _forkRunsAwaitingApproval(repo, target, runner))
-        [...post, 'repos/$repo/actions/runs/$id/approve'],
+        [..._post, 'repos/$repo/actions/runs/$id/approve'],
     ],
   };
 }
 
 /// The command that adds exactly [label] to PR [pr] in [repo].
 List<List<String>> _addLabel(String repo, String pr, String label) => [
-  [
-    ...['api', '--method', 'POST', '--silent'],
-    'repos/$repo/issues/$pr/labels',
-    '-f',
-    'labels[]=$label',
-  ],
+  [..._post, 'repos/$repo/issues/$pr/labels', '-f', 'labels[]=$label'],
 ];
 
 /// IDs of the fork runs in [repo] for [sha] that wait for approval.

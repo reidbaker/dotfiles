@@ -2,65 +2,85 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:dotfiles/src/github_names.dart' show isPrNumber, isRepoName;
 import 'package:dotfiles/src/pr_triage/github_fetcher.dart';
 import 'package:dotfiles/src/pr_triage/ready_check.dart';
 import 'package:dotfiles/src/pr_triage/thread_scanner.dart';
 import 'package:dotfiles/src/pr_triage/triage_engine.dart';
+import 'package:dotfiles/src/skill_config_path.dart' show findSkillConfig;
+import 'package:file/file.dart';
 import 'package:file/local.dart';
 import 'package:path/path.dart' as p;
-
-/// Default location of the skill's config, relative to the repository root.
-const List<String> _configSegments = [
-  '.agents',
-  'skills',
-  'pr-triage',
-  'resources',
-  'config.yaml',
-];
 
 Future<void> main(List<String> args) async {
   final parser = _buildParser();
   final opts = _parseArgs(parser, args);
   if (opts == null) return;
-  if (opts.flag('threads')) {
-    exitCode = await runThreads(opts);
-    return;
-  }
-  if (opts.flag('ready')) {
-    exitCode = await runReady(opts);
-    return;
-  }
+  exitCode = await _dispatch(opts);
+}
 
-  final limit = _parseInt(opts.option('limit'), 'limit');
-  final top = _parseInt(opts.option('top'), 'top') ?? 3;
-  final prSpecs = _parsePrSpecs(opts.multiOption('pr'));
-  if ((limit == null && opts.option('limit') != null) || prSpecs == null) {
-    exitCode = 64;
-    return;
+Future<int> _dispatch(ArgResults opts) async {
+  final threads = opts.flag('threads');
+  final ready = opts.flag('ready');
+  if (threads && ready) {
+    stderr.writeln('--threads and --ready cannot be used together.');
+    return 64;
   }
+  if (threads) return runThreads(opts);
+  if (ready) return runReady(opts);
+  return _runTriage(opts);
+}
+
+Future<int> _runTriage(ArgResults opts) async {
+  final parsed = _parseTriageOptions(opts);
+  if (parsed == null) return 64;
 
   const fs = LocalFileSystem();
-  final configPath = opts.option('config') ?? _findConfig(fs);
+  final configPath =
+      opts.option('config') ??
+      findSkillConfig(fs, 'pr-triage', homeDir: Platform.environment['HOME']);
 
   try {
     final result = await TriageEngine(fs: fs).runTriage(
       configPath: configPath,
-      topCount: top,
-      limitOverride: limit,
-      prSpecs: prSpecs,
+      topCount: parsed.top,
+      limitOverride: parsed.limit,
+      prSpecs: parsed.prSpecs,
     );
     _writeOutput(result);
+    return 0;
   } catch (e, st) {
     stderr.writeln('Error running PR triage: $e');
     stderr.writeln(st);
-    exitCode = 1;
+    return 1;
   }
+}
+
+({int? limit, int top, List<PrSpec> prSpecs})? _parseTriageOptions(
+  ArgResults opts,
+) {
+  final rawLimit = opts.option('limit');
+  final limit = _parseInt(rawLimit, 'limit');
+  if (rawLimit != null && limit == null) return null;
+
+  final top = _parseInt(opts.option('top'), 'top', minValue: 0);
+  if (top == null) return null;
+
+  final prSpecs = _parsePrSpecs(opts.multiOption('pr'));
+  if (prSpecs == null) return null;
+
+  return (limit: limit, top: top, prSpecs: prSpecs);
 }
 
 ArgParser _buildParser() => ArgParser()
   ..addOption('config', abbr: 'c', help: 'Path to config.yaml.')
   ..addOption('limit', abbr: 'l', help: 'Max PRs to fetch per query (1-100).')
-  ..addOption('top', abbr: 't', defaultsTo: '3', help: 'Highlights per queue.')
+  ..addOption(
+    'top',
+    abbr: 't',
+    defaultsTo: '3',
+    help: 'Highlights per queue (0 omits highlights).',
+  )
   ..addMultiOption(
     'pr',
     help: 'Specific PR(s) to triage or scan (owner/repo#N, URL, or N with --repo).',
@@ -87,7 +107,7 @@ ArgParser _buildParser() => ArgParser()
     'review-log',
     help: '--ready: review log path (default ~/.agents/review-log.jsonl).',
   )
-  ..addOption('repo', help: '--threads: repository as owner/name.')
+  ..addOption('repo', help: '--threads, --ready: repository as owner/name.')
   ..addOption(
     'agent',
     help:
@@ -142,11 +162,11 @@ void _writeOutput(TriageResult result) {
   stdout.writeln(const JsonEncoder.withIndent('  ').convert(result.toJson()));
 }
 
-List<PrSpec>? _parsePrSpecs(List<String> rawSpecs) {
+List<PrSpec>? _parsePrSpecs(List<String> rawSpecs, {String? defaultRepo}) {
   final specs = <PrSpec>[];
   for (final raw in rawSpecs) {
     try {
-      specs.add(PrSpec.parse(raw));
+      specs.add(_parseOnePrSpec(raw, defaultRepo: defaultRepo));
     } on FormatException catch (e) {
       stderr.writeln(e.message);
       return null;
@@ -155,33 +175,23 @@ List<PrSpec>? _parsePrSpecs(List<String> rawSpecs) {
   return specs;
 }
 
-int? _parseInt(String? raw, String name) {
-  if (raw == null) return null;
-  final value = int.tryParse(raw);
-  if (value == null) {
-    stderr.writeln('--$name must be an integer, got "$raw".');
+PrSpec _parseOnePrSpec(String raw, {String? defaultRepo}) {
+  final trimmed = raw.trim();
+  if (defaultRepo != null && isPrNumber(trimmed)) {
+    return PrSpec(defaultRepo, int.parse(trimmed));
   }
-  return value;
+  return PrSpec.parse(trimmed);
 }
 
-/// Locates `config.yaml` by walking up from the current directory, falling
-/// back to `$HOME/.agents/skills/pr-triage/resources/config.yaml` when invoked
-/// from outside the home directory tree.
-String? _findConfig(LocalFileSystem fs) {
-  var dir = fs.currentDirectory.path;
-  while (true) {
-    final candidate = p.joinAll([dir, ..._configSegments]);
-    if (fs.file(candidate).existsSync()) return candidate;
-    final parent = p.dirname(dir);
-    if (parent == dir) break;
-    dir = parent;
+int? _parseInt(String? raw, String name, {int minValue = 1}) {
+  if (raw == null) return null;
+  final value = int.tryParse(raw);
+  if (value == null || value < minValue) {
+    final kind = minValue == 0 ? 'non-negative' : 'positive';
+    stderr.writeln('--$name must be a $kind integer, got "$raw".');
+    return null;
   }
-  final home = Platform.environment['HOME'];
-  if (home != null && home.isNotEmpty) {
-    final fallback = p.joinAll([home, ..._configSegments]);
-    if (fs.file(fallback).existsSync()) return fallback;
-  }
-  return null;
+  return value;
 }
 
 /// Runs `--threads` mode and returns the process exit code.
@@ -216,13 +226,13 @@ Future<int> runThreads(ArgResults opts, {ThreadScanner? scanner}) async {
 
 /// Runs `--ready` mode and returns the process exit code: 0 when every PR is
 /// ready, 1 when any is not, 64 on bad usage.
-Future<int> runReady(ArgResults opts, {ReadyChecker? checker}) async {
-  final specs = _parsePrSpecs(opts.multiOption('pr'));
+Future<int> runReady(
+  ArgResults opts, {
+  ReadyChecker? checker,
+  FileSystem fs = const LocalFileSystem(),
+}) async {
+  final specs = _parseReadyPrSpecs(opts);
   if (specs == null) return 64;
-  if (specs.isEmpty) {
-    stderr.writeln('--ready requires --pr owner/repo#N.');
-    return 64;
-  }
   final agent = opts.option('agent');
   if (agent == null || agent.isEmpty) {
     stderr.writeln('--ready requires --agent <login>.');
@@ -233,13 +243,7 @@ Future<int> runReady(ArgResults opts, {ReadyChecker? checker}) async {
     stderr.writeln('--ready needs --review-log when HOME is not set.');
     return 64;
   }
-  final logFile = File(logPath);
-  if (!logFile.existsSync()) {
-    stderr.writeln('warning: no review log at $logPath');
-  }
-  final log = logFile.existsSync()
-      ? parseReviewLog(logFile.readAsStringSync())
-      : <ReviewedSha>[];
+  final log = _readReviewLog(fs, logPath);
   final answerers = {agent, ...opts.multiOption('ignore-author')};
   final ready = checker ?? ReadyChecker();
   var allReady = true;
@@ -249,6 +253,30 @@ Future<int> runReady(ArgResults opts, {ReadyChecker? checker}) async {
     allReady = allReady && verdict.ready;
   }
   return allReady ? 0 : 1;
+}
+
+List<PrSpec>? _parseReadyPrSpecs(ArgResults opts) {
+  final rawRepo = opts.option('repo')?.trim();
+  if (rawRepo != null && !isRepoName(rawRepo)) {
+    stderr.writeln('--repo must be owner/name, got "$rawRepo".');
+    return null;
+  }
+  final specs = _parsePrSpecs(opts.multiOption('pr'), defaultRepo: rawRepo);
+  if (specs == null) return null;
+  if (specs.isEmpty) {
+    stderr.writeln('--ready requires --pr owner/repo#N.');
+    return null;
+  }
+  return specs;
+}
+
+List<ReviewedSha> _readReviewLog(FileSystem fs, String logPath) {
+  final logFile = fs.file(logPath);
+  if (!logFile.existsSync()) {
+    stderr.writeln('warning: no review log at $logPath');
+    return const [];
+  }
+  return parseReviewLog(logFile.readAsStringSync());
 }
 
 String? _defaultReviewLog() {

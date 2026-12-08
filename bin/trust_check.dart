@@ -2,19 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:dotfiles/src/github_names.dart' show isPrNumber, isRepoName;
+import 'package:dotfiles/src/skill_config_path.dart'
+    show findSkillConfig, skillConfigRelativePath;
 import 'package:dotfiles/src/trust_check/trust_checker.dart';
 import 'package:dotfiles/src/trust_check/trust_config.dart';
 import 'package:file/local.dart';
 import 'package:path/path.dart' as p;
 
-/// Default location of the config, relative to the repository root.
-const List<String> _configSegments = [
-  '.agents',
-  'skills',
-  'adversarial-review',
-  'resources',
-  'config.yaml',
-];
+const _skillName = 'adversarial-review';
 
 /// Exit codes. Anything other than [_exitTrusted] means "run the security
 /// pass before executing the change".
@@ -52,10 +48,10 @@ Future<void> main(List<String> args) async {
   }
 
   final repo = opts.option('repo');
-  final number = int.tryParse(opts.option('pr') ?? '');
-  if (repo == null || !repo.contains('/') || number == null) {
+  final number = _parsePrNumber(opts.option('pr'));
+  if (repo == null || !isRepoName(repo) || number == null) {
     stderr
-      ..writeln('--repo owner/name and --pr <number> are required.')
+      ..writeln('--repo owner/name and positive --pr <number> are required.')
       ..writeln(parser.usage);
     exitCode = _exitUsage;
     return;
@@ -96,13 +92,18 @@ Future<void> main(List<String> args) async {
 String _readAsExecutable() =>
     p.join(p.dirname(Platform.script.toFilePath()), 'gh_read_as');
 
+int? _parsePrNumber(String? raw) =>
+    raw != null && isPrNumber(raw) ? int.parse(raw) : null;
+
 TrustConfig _loadConfig(String? explicit) {
   const fs = LocalFileSystem();
-  final path = explicit ?? _findConfig(fs);
+  final path =
+      explicit ??
+      findSkillConfig(fs, _skillName, homeDir: Platform.environment['HOME']);
   if (path == null) {
     stderr.writeln(
-      'warning: no ${p.joinAll(_configSegments)} found; using the defaults '
-      '(${TrustConfig.kDefaultTrustedOrgs.join(', ')}, '
+      'warning: no ${skillConfigRelativePath(_skillName)} found; using the '
+      'defaults (${TrustConfig.kDefaultTrustedOrgs.join(', ')}, '
       '${TrustConfig.kDefaultTrustedTeams.join(', ')}).',
     );
     return const TrustConfig();
@@ -112,17 +113,4 @@ TrustConfig _loadConfig(String? explicit) {
     throw FileSystemException('config not found', path);
   }
   return TrustConfig.fromYamlString(file.readAsStringSync());
-}
-
-/// Locates the config by walking up from the current directory, the same way
-/// `bin/pr_triage.dart` does.
-String? _findConfig(LocalFileSystem fs) {
-  var dir = fs.currentDirectory.path;
-  while (true) {
-    final candidate = p.joinAll([dir, ..._configSegments]);
-    if (fs.file(candidate).existsSync()) return candidate;
-    final parent = p.dirname(dir);
-    if (parent == dir) return null;
-    dir = parent;
-  }
 }
