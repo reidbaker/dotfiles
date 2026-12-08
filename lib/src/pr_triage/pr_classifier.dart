@@ -23,14 +23,25 @@ class PrClassifier {
     required TriageConfig config,
   }) {
     final myWork = myPrs.map((pr) => classifyMyWork(pr, config)).toList()
-      ..sort((a, b) => _compareTriagedItems(a, b, config));
+      ..sort(_compareTriagedItems);
 
-    final reviewQueue =
-        reviewPrs.map((pr) => classifyReviewQueue(pr, config)).toList()
-          ..sort((a, b) => _compareTriagedItems(a, b, config));
+    final reviewQueue = reviewPrs
+        .map((pr) => classifyReviewQueue(pr, config))
+        .toList();
+    final crowded = _crowdedMap(reviewQueue, config);
+    reviewQueue.sort((a, b) => _compareTriagedItems(a, b, crowded: crowded));
 
     return (myWork, reviewQueue);
   }
+
+  static Map<TriagedItem, bool> _crowdedMap(
+    List<TriagedItem> items,
+    TriageConfig config,
+  ) => {
+    for (final item in items)
+      if (item.tier == ReviewQueueTier.teamOnlyRequest)
+        item: _ReviewSignals.of(item.pr, config).isCrowded,
+  };
 
   /// Classifies a PR authored by one of the configured accounts.
   TriagedItem classifyMyWork(PrItem pr, TriageConfig config) {
@@ -118,7 +129,7 @@ class PrClassifier {
 
     final stalled = _checkCoReviewerStalled(pr, config, days, signals);
     final candidates = <TriagedItem>[
-      ?_checkReReviewReady(pr, config, days),
+      ?reReview,
       ?_checkTeamReview(pr, days, signals),
       ?_checkCleanExternal(pr, days, signals),
       ?_checkWaitingOnAuthor(pr, days, signals),
@@ -225,17 +236,6 @@ class PrClassifier {
         reason: 'No checks have run and the "$trigger" trigger label is absent',
         days: days,
         actionOverride: '[Action: Apply $trigger label to trigger CI]',
-      );
-    }
-
-    if (ci.ownFailing.any(_isActionRequired)) {
-      return _buildItem(
-        pr: pr,
-        queue: QueueType.myWork,
-        tier: MyWorkTier.waitingOnCicdTask,
-        reason: 'A check run requires manual approval before it can proceed',
-        days: days,
-        actionOverride: '[Action: Approve the pending CI run]',
       );
     }
 
@@ -549,27 +549,45 @@ class PrClassifier {
   }
 
   /// Tier 3.
-  TriagedItem? _checkTeamReview(PrItem pr, int days, _ReviewSignals s) {
-    if (!s.isTeamAuthor || s.isBlocked || s.waitingOnAuthor) return null;
-    if (s.ci.isFailing || pr.isMergeBlocked) return null;
-    return _buildItem(
-      pr: pr,
-      queue: QueueType.reviewQueue,
-      tier: ReviewQueueTier.teamReviewRequest,
-      reason: 'Teammate ${pr.author} is waiting on review (CI: ${s.ci.label})',
-      days: days,
-    );
-  }
+  TriagedItem? _checkTeamReview(PrItem pr, int days, _ReviewSignals s) =>
+      _checkCleanReview(
+        pr,
+        days,
+        s,
+        wantTeamAuthor: true,
+        tier: ReviewQueueTier.teamReviewRequest,
+        reason:
+            'Teammate ${pr.author} is waiting on review (CI: ${s.ci.label})',
+      );
 
   /// Tier 4.
-  TriagedItem? _checkCleanExternal(PrItem pr, int days, _ReviewSignals s) {
-    if (s.isTeamAuthor || s.isBlocked || s.waitingOnAuthor) return null;
+  TriagedItem? _checkCleanExternal(PrItem pr, int days, _ReviewSignals s) =>
+      _checkCleanReview(
+        pr,
+        days,
+        s,
+        wantTeamAuthor: false,
+        tier: ReviewQueueTier.cleanExternalPr,
+        reason: 'External contributor PR with no blockers (CI: ${s.ci.label})',
+      );
+
+  TriagedItem? _checkCleanReview(
+    PrItem pr,
+    int days,
+    _ReviewSignals s, {
+    required bool wantTeamAuthor,
+    required ReviewQueueTier tier,
+    required String reason,
+  }) {
+    if (s.isTeamAuthor != wantTeamAuthor || s.isBlocked || s.waitingOnAuthor) {
+      return null;
+    }
     if (s.ci.isFailing || pr.isMergeBlocked) return null;
     return _buildItem(
       pr: pr,
       queue: QueueType.reviewQueue,
-      tier: ReviewQueueTier.cleanExternalPr,
-      reason: 'External contributor PR with no blockers (CI: ${s.ci.label})',
+      tier: tier,
+      reason: reason,
       days: days,
     );
   }
@@ -767,17 +785,6 @@ class PrClassifier {
       ? MyWorkTier.nonPrimaryRepo
       : ReviewQueueTier.nonPrimaryRepoReview;
 
-  /// Human `CHANGES_REQUESTED` reviews that the author has not yet responded
-  /// to with new commits. Bot verdicts and reviews predating the head commit
-  /// are excluded.
-  List<PrReview> _activeBlockingReviews(PrItem pr) {
-    final head = pr.headCommitDate;
-    return pr.humanReviews
-        .where((r) => r.isChangesRequested)
-        .where((r) => head == null || r.submittedAt.isAfter(head))
-        .toList();
-  }
-
   /// Unresolved threads the author still has to act on.
   ///
   /// Feedback you leave on your agent's PR is real work while the PR is in
@@ -823,12 +830,6 @@ class PrClassifier {
     });
   }
 
-  static bool _isActionRequired(String check) {
-    final lower = check.toLowerCase();
-    return lower.contains('action_required') ||
-        lower.contains('action required');
-  }
-
   TriagedItem _lowestRank(List<TriagedItem> candidates) =>
       candidates.reduce((a, b) => a.tierRank <= b.tierRank ? a : b);
 
@@ -852,11 +853,15 @@ class PrClassifier {
     );
   }
 
-  int _compareTriagedItems(TriagedItem a, TriagedItem b, TriageConfig config) {
+  int _compareTriagedItems(
+    TriagedItem a,
+    TriagedItem b, {
+    Map<TriagedItem, bool> crowded = const {},
+  }) {
     if (a.tierRank != b.tierRank) return a.tierRank.compareTo(b.tierRank);
     if (a.tier == ReviewQueueTier.teamOnlyRequest) {
-      final aCrowded = _ReviewSignals.of(a.pr, config).isCrowded;
-      final bCrowded = _ReviewSignals.of(b.pr, config).isCrowded;
+      final aCrowded = crowded[a] ?? false;
+      final bCrowded = crowded[b] ?? false;
       if (aCrowded != bCrowded) return aCrowded ? 1 : -1;
     }
     if (a.businessDaysElapsed != b.businessDaysElapsed) {
@@ -909,6 +914,17 @@ class PrClassifier {
   }
 }
 
+/// Human `CHANGES_REQUESTED` reviews that the author has not yet responded to
+/// with new commits. Bot verdicts and reviews predating the head commit are
+/// excluded.
+List<PrReview> _activeBlockingReviews(PrItem pr) {
+  final head = pr.headCommitDate;
+  return pr.humanReviews
+      .where((r) => r.isChangesRequested)
+      .where((r) => head == null || r.submittedAt.isAfter(head))
+      .toList();
+}
+
 /// Precomputed review-queue signals, so each rule reads them rather than
 /// recomputing and diverging.
 class _ReviewSignals {
@@ -926,7 +942,6 @@ class _ReviewSignals {
   });
 
   factory _ReviewSignals.of(PrItem pr, TriageConfig config) {
-    final head = pr.headCommitDate;
     final requestedDirectly = pr.requestedReviewers.any(config.isMyAccount);
     final assigned = pr.assignedReviewers.any(config.isMyAccount);
     final reviewedBefore = pr.latestReviewBy(config.isMyAccount) != null;
@@ -941,10 +956,7 @@ class _ReviewSignals {
       isTeamAuthor: config.isTeamMember(pr.author),
       claMissing: pr.hasAnyLabel(config.claMissingLabels),
       hasWaitingLabel: pr.hasAnyLabel(config.waitingLabels),
-      blockers: pr.humanReviews
-          .where((r) => r.isChangesRequested)
-          .where((r) => head == null || r.submittedAt.isAfter(head))
-          .toList(),
+      blockers: _activeBlockingReviews(pr),
       requestedDirectly: requestedDirectly,
       isTeamOnly:
           pr.requestedTeams.isNotEmpty &&
@@ -1003,9 +1015,8 @@ class _ReviewSignals {
 /// A PR's CI state with [TriageConfig.nonPrChecks] set aside, so that a red
 /// tree or a code freeze is never read as the PR's own CI failing.
 ///
-/// Every rule reads CI through this rather than [PrItem.hasFailingCi],
-/// [PrItem.hasPassingCi] or [PrItem.failingChecks], which keeps [PrItem]
-/// free of configuration.
+/// Every rule reads CI through this rather than [PrItem.ciStatus] or
+/// [PrItem.failingChecks], which keeps [PrItem] free of configuration.
 ///
 /// A failing rollup whose only named failures are non-PR checks
 /// ([isRepoStateOnly]) is deliberately neither failing nor passing.

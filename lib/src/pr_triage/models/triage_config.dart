@@ -580,18 +580,6 @@ class ConfigLoader {
 
   final FileSystem fs;
 
-  /// Loads config from [configPath], falling back to [getCurrentUser].
-  Future<TriageConfig> loadConfig({
-    String? configPath,
-    Future<String?> Function()? getCurrentUser,
-  }) async {
-    final result = await load(
-      configPath: configPath,
-      getCurrentUser: getCurrentUser,
-    );
-    return result.config;
-  }
-
   /// Loads config and reports why any fallback was taken.
   ///
   /// A config file that exists but yields no accounts is a likely typo

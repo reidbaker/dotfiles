@@ -82,85 +82,77 @@ enum MyWorkTier implements TriageTier {
   final String defaultAction;
 
   /// Looks up a tier by its enum name, for `pr_overrides` that pin a tier.
-  static MyWorkTier? byName(String name) {
-    for (final tier in values) {
-      if (tier.name.toLowerCase() == name.toLowerCase()) return tier;
-    }
-    return null;
-  }
+  static MyWorkTier? byName(String name) => _tierByName(values, name);
 }
 
 /// Priority tiers for incoming review requests and assignments.
+///
+/// Ranks are dense (`index + 1`) and ordered; [PrClassifier] selects the
+/// lowest applicable rank, so enum declaration order is the single source of
+/// truth for priority.
 enum ReviewQueueTier implements TriageTier {
   reReviewReady(
-    1,
     'Re-Review Ready (Feedback Addressed)',
     '[Action: Re-review and sign off]',
   ),
   explicitlyAsked(
-    2,
     'Asked for Your Review (@-mention)',
     '[Action: Review - you were asked directly]',
   ),
-  teamReviewRequest(3, 'Teammate PR Review', '[Action: Review team PR]'),
+  teamReviewRequest('Teammate PR Review', '[Action: Review team PR]'),
   cleanExternalPr(
-    4,
     'Clean External Contributor PR',
     '[Action: Review external PR]',
   ),
   waitingOnAuthor(
-    5,
     'Waiting on Author Response',
     '[Action: Awaiting author updates]',
   ),
   draftReview(
-    6,
     'Draft PR in Review Queue',
     '[Action: Deprioritized - Awaiting author to mark ready for review]',
   ),
   coReviewerStalled(
-    7,
     'Co-Reviewer Stalled',
     '[Action: Ping co-reviewer(s) or reassign]',
   ),
   blockedExternalPr(
-    8,
     'Blocked External PR (CLA/Blockers)',
     '[Action: Low priority (blocked)]',
   ),
   nonPrimaryRepoReview(
-    9,
     'Review in Repository Not In primary_orgs',
     '[Action: Low urgency - add repo to primary_orgs to promote]',
   ),
   forkOrPocReview(
-    10,
     'Personal Fork Review',
     '[Action: Fork Review - Low urgency]',
   ),
-  other(11, 'Other / Backlog', '[Action: Monitor]'),
+  other('Other / Backlog', '[Action: Monitor]'),
   teamOnlyRequest(
-    12,
     'Team-Only Request (not addressed to you)',
     '[Action: Low priority - team request, not addressed to you]',
   );
 
-  const ReviewQueueTier(this.rank, this.displayName, this.defaultAction);
+  const ReviewQueueTier(this.displayName, this.defaultAction);
 
   @override
-  final int rank;
+  int get rank => index + 1;
   @override
   final String displayName;
   @override
   final String defaultAction;
 
   /// Looks up a tier by its enum name, for `pr_overrides` that pin a tier.
-  static ReviewQueueTier? byName(String name) {
-    for (final tier in values) {
-      if (tier.name.toLowerCase() == name.toLowerCase()) return tier;
-    }
-    return null;
+  static ReviewQueueTier? byName(String name) => _tierByName(values, name);
+}
+
+T? _tierByName<T extends Enum>(List<T> values, String name) {
+  final lower = name.toLowerCase();
+  for (final tier in values) {
+    if (tier.name.toLowerCase() == lower) return tier;
   }
+  return null;
 }
 
 /// A pull request paired with the tier it was classified into.
