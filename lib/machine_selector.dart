@@ -6,6 +6,14 @@ import 'package:file/file.dart';
 class MachineSelector {
   const MachineSelector({required this.activeTags});
 
+  /// Canonical host profiles mapped to the tags reported by [detect].
+  static const Map<String, Set<String>> hostProfiles = {
+    'mac': {'mac', 'macos'},
+    // Linux workstations typically skip local macOS GUI automation; extra
+    // capability tags can be set via ~/.zshenv.local (AGENT_SYNC_MACHINE).
+    'cloudtop': {'linux', 'cloudtop'},
+  };
+
   /// Detects machine capability tags from the host OS.
   factory MachineSelector.detect({
     required bool isMacOS,
@@ -22,17 +30,10 @@ class MachineSelector {
       );
     }
 
-    final tags = <String>{};
-    if (isMacOS) {
-      tags.add('mac');
-      tags.add('macos');
-    }
-    if (isLinux) {
-      tags.add('linux');
-      // Linux workstations typically skip local macOS GUI automation; extra
-      // capability tags can be set via ~/.zshenv.local (AGENT_SYNC_MACHINE).
-      tags.add('cloudtop');
-    }
+    final tags = <String>{
+      if (isMacOS) ...hostProfiles['mac']!,
+      if (isLinux) ...hostProfiles['cloudtop']!,
+    };
     return MachineSelector(activeTags: tags);
   }
 
@@ -61,6 +62,49 @@ class SyncConfig {
   final Set<String> disabledNames;
   final Map<String, String> externalSources;
   final Map<String, String> disabledExternalSources;
+
+  /// Returns true when [name] is allowlisted and not disabled for the host.
+  bool isEnabled(String name) =>
+      enabledNames.contains(name) && !disabledNames.contains(name);
+
+  /// Lists `.md` files in [rulesDirPath], sorted by path and partitioned into
+  /// enabled and disabled sets according to `rules_config.json` for [selector].
+  ///
+  /// Every `.md` file is enabled when `rules_config.json` is absent or has no
+  /// valid `rules` list.
+  static ({List<File> enabled, List<File> disabled}) partitionRuleFiles({
+    required FileSystem fs,
+    required String rulesDirPath,
+    required MachineSelector selector,
+  }) {
+    final rulesDir = fs.directory(rulesDirPath);
+    if (!rulesDir.existsSync()) {
+      return (enabled: const [], disabled: const []);
+    }
+    final config = tryLoad(
+      configFile: fs.file(fs.path.join(rulesDirPath, 'rules_config.json')),
+      listKey: 'rules',
+      selector: selector,
+    );
+    final files =
+        rulesDir
+            .listSync()
+            .whereType<File>()
+            .where((f) => fs.path.basename(f.path).endsWith('.md'))
+            .toList()
+          ..sort((a, b) => a.path.compareTo(b.path));
+    final enabled = <File>[];
+    final disabled = <File>[];
+    for (final file in files) {
+      final name = fs.path.basename(file.path);
+      if (config?.isEnabled(name) ?? true) {
+        enabled.add(file);
+      } else {
+        disabled.add(file);
+      }
+    }
+    return (enabled: enabled, disabled: disabled);
+  }
 
   /// Parses `skills` or `rules` entries from [configFile], returning null if
   /// the file does not exist or has no valid entries list.

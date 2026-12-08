@@ -376,4 +376,64 @@ void main() {
       );
     });
   });
+
+  group('MachineSelector and SyncConfig', () {
+    test('detect uses canonical hostProfiles tags', () {
+      final mac = MachineSelector.detect(isMacOS: true, isLinux: false);
+      final linux = MachineSelector.detect(isMacOS: false, isLinux: true);
+
+      expect(mac.activeTags, equals(MachineSelector.hostProfiles['mac']));
+      expect(
+        linux.activeTags,
+        equals(MachineSelector.hostProfiles['cloudtop']),
+      );
+    });
+
+    test('SyncConfig.isEnabled respects enabled and disabled sets', () {
+      const config = SyncConfig(
+        enabledNames: {'allowed', 'both'},
+        disabledNames: {'blocked', 'both'},
+      );
+
+      expect(config.isEnabled('allowed'), isTrue);
+      expect(config.isEnabled('blocked'), isFalse);
+      expect(config.isEnabled('both'), isFalse);
+      expect(config.isEnabled('unlisted'), isFalse);
+    });
+
+    test('SyncConfig.partitionRuleFiles filters markdown rules by machine', () {
+      final rulesDir = '$dotfilesDir/.agents/rules';
+      fs.directory(rulesDir).createSync(recursive: true);
+      fs.file('$rulesDir/b-mac.md').writeAsStringSync('# mac');
+      fs.file('$rulesDir/a-all.md').writeAsStringSync('# all');
+      fs.file('$rulesDir/c-cloudtop.md').writeAsStringSync('# cloudtop');
+      fs.file('$rulesDir/notes.txt').writeAsStringSync('ignored');
+      fs.file('$rulesDir/rules_config.json').writeAsStringSync('''
+{
+  "rules": [
+    "a-all.md",
+    {"name": "b-mac.md", "machines": ["mac"]},
+    {"name": "c-cloudtop.md", "machines": ["cloudtop"]}
+  ]
+}
+''');
+
+      final macRules = SyncConfig.partitionRuleFiles(
+        fs: fs,
+        rulesDirPath: rulesDir,
+        selector: MachineSelector(
+          activeTags: MachineSelector.hostProfiles['mac']!,
+        ),
+      );
+
+      expect(
+        macRules.enabled.map((f) => fs.path.basename(f.path)),
+        equals(['a-all.md', 'b-mac.md']),
+      );
+      expect(
+        macRules.disabled.map((f) => fs.path.basename(f.path)),
+        equals(['c-cloudtop.md']),
+      );
+    });
+  });
 }

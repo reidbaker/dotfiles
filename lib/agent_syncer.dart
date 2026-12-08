@@ -197,7 +197,7 @@ class AgentSyncer {
     final actions = <SyncAction>[];
     for (final dir in _listSubdirectories(skillsDir)) {
       final name = pathContext.basename(dir.path);
-      if (_isSkillEnabled(name, config)) {
+      if (config?.isEnabled(name) ?? true) {
         actions.addAll(_syncSingleSkill(dir.path, seenNames));
       } else {
         _unlinkUnlistedSkill(dir.path);
@@ -207,14 +207,6 @@ class AgentSyncer {
       actions.addAll(_syncExternalEntries(config, seenNames));
     }
     return actions;
-  }
-
-  bool _isSkillEnabled(String name, SyncConfig? config) {
-    if (config == null) {
-      return true;
-    }
-    return config.enabledNames.contains(name) &&
-        !config.disabledNames.contains(name);
   }
 
   List<SyncAction> _syncExternalEntries(
@@ -256,24 +248,14 @@ class AgentSyncer {
     if (!rulesDir.existsSync()) {
       return const [];
     }
-    final config = SyncConfig.tryLoad(
-      configFile: fs.file(pathContext.join(rulesSrcDir, 'rules_config.json')),
-      listKey: 'rules',
+    final (:enabled, :disabled) = SyncConfig.partitionRuleFiles(
+      fs: fs,
+      rulesDirPath: rulesSrcDir,
       selector: machineSelector,
     );
-    final actions = <SyncAction>[];
-    final files = rulesDir.listSync().whereType<File>().toList()
-      ..sort((a, b) => a.path.compareTo(b.path));
-    for (final file in files) {
-      final name = pathContext.basename(file.path);
-      if (!name.endsWith('.md')) {
-        continue;
-      }
-      if (_isSkillEnabled(name, config)) {
-        actions.add(_linkRuleFile(file.path));
-      } else {
-        _unlinkIfTargeting(file.path, rulesTargetDir);
-      }
+    final actions = [for (final file in enabled) _linkRuleFile(file.path)];
+    for (final file in disabled) {
+      _unlinkIfTargeting(file.path, rulesTargetDir);
     }
     _pruneDeletedRuleLinks();
     return actions;
