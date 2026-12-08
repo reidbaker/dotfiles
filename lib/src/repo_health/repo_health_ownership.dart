@@ -25,7 +25,7 @@ int? prNumberOf(String subject) {
 
 /// Minimum PRs behind a piece before its busiest-reviewer share is
 /// reported; below this one or two PRs swing the share to 0.5 or 1.0.
-const int kMinPrsForShare = 5;
+const int _kMinPrsForShare = 5;
 
 /// The `git log` format [parseGitLog] reads.
 const String kGitLogFormat = '%x1e%an%x1f%ae%x1f%cI%x1f%s';
@@ -140,7 +140,7 @@ final class PieceOwnership {
   final Map<String, int> reviewers;
 
   /// Share of this piece's known human-authored PRs the busiest reviewer
-  /// reviewed, or null below [kMinPrsForShare] PRs.
+  /// reviewed, or null below [_kMinPrsForShare] PRs.
   final double? topReviewerShare;
 
   /// Days since any commit touched it, ever; null if never.
@@ -237,7 +237,7 @@ PieceOwnership _pieceOwnership(
     botCommits: touching.length - human.length,
     authors: countBy(human.map((c) => c.author)),
     reviewers: reviewers,
-    topReviewerShare: prs.length < kMinPrsForShare || reviewers.isEmpty
+    topReviewerShare: prs.length < _kMinPrsForShare || reviewers.isEmpty
         ? null
         : reviewers.values.first / prs.length,
     lastTouchedDays: lastTouched == null ? null : daysBetween(lastTouched, now),

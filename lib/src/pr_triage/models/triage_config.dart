@@ -4,7 +4,7 @@ import 'package:yaml/yaml.dart';
 /// Default labels that mean "CI cannot proceed until something external
 /// resolves". Sourced from the actual label registries of `flutter/flutter`
 /// and `flutter/packages`.
-const List<String> kDefaultCicdBlockedLabels = [
+const List<String> _kDefaultCicdBlockedLabels = [
   'waiting for tree to go green',
   'waiting for code freeze',
   'waiting for tree status',
@@ -30,7 +30,7 @@ const List<String> kDefaultClaMissingLabels = [
 ];
 
 /// Default check-name substrings treated as infrastructure flakes.
-const List<String> kDefaultFlakyKeywords = [
+const List<String> _kDefaultFlakyKeywords = [
   'flaky',
   'tree-status',
   'tree status',
@@ -52,7 +52,7 @@ const List<String> kDefaultNonPrChecks = ['tree-status', 'Check Code Freeze'];
 ///
 /// Scoped per repository on purpose: applying a global rule caused every
 /// `dart-lang` PR to be told to add a `CICD` label that does not exist there.
-const Map<String, String> kDefaultPresubmitTriggers = {
+const Map<String, String> _kDefaultPresubmitTriggers = {
   'flutter/flutter': 'CICD',
   'flutter/packages': 'CICD',
 };
@@ -65,7 +65,7 @@ const int kMaxSearchPageSize = 100;
 /// [TriageConfig.toJson] before omitting the raw list in favour of
 /// `team_members_count` (org resolution can expand `team_orgs` to hundreds of
 /// logins).
-const int kMaxInlineTeamMembers = 25;
+const int _kMaxInlineTeamMembers = 25;
 
 /// A per-PR annotation that adjusts how a specific pull request is triaged.
 class PrOverride {
@@ -131,9 +131,9 @@ class TriageConfig {
     this.primaryOrgs = const ['flutter', 'dart-lang'],
     this.primaryRepos = const [],
     this.staleReviewBusinessDays = 3,
-    this.flakyTestKeywords = kDefaultFlakyKeywords,
-    this.cicdBlockedLabels = kDefaultCicdBlockedLabels,
-    this.presubmitTriggers = kDefaultPresubmitTriggers,
+    this.flakyTestKeywords = _kDefaultFlakyKeywords,
+    this.cicdBlockedLabels = _kDefaultCicdBlockedLabels,
+    this.presubmitTriggers = _kDefaultPresubmitTriggers,
     this.waitingLabels = kDefaultWaitingLabels,
     this.claMissingLabels = kDefaultClaMissingLabels,
     this.holidays = const [],
@@ -207,8 +207,8 @@ class TriageConfig {
         'stale_review_business_days',
         'staleReviewBusinessDays',
       ], 3),
-      flakyTestKeywords: flaky.isEmpty ? kDefaultFlakyKeywords : flaky,
-      cicdBlockedLabels: blocked.isEmpty ? kDefaultCicdBlockedLabels : blocked,
+      flakyTestKeywords: flaky.isEmpty ? _kDefaultFlakyKeywords : flaky,
+      cicdBlockedLabels: blocked.isEmpty ? _kDefaultCicdBlockedLabels : blocked,
       presubmitTriggers: _extractPresubmitTriggers(map),
       waitingLabels: waiting.isEmpty ? kDefaultWaitingLabels : waiting,
       claMissingLabels: cla.isEmpty ? kDefaultClaMissingLabels : cla,
@@ -504,11 +504,11 @@ class TriageConfig {
     // Legacy scalar form: apply the label to the repos known to use it.
     if (scalar is String && scalar.trim().isNotEmpty) {
       return {
-        for (final repo in kDefaultPresubmitTriggers.keys) repo: scalar.trim(),
+        for (final repo in _kDefaultPresubmitTriggers.keys) repo: scalar.trim(),
       };
     }
     if (scalar != null) return const {};
-    return kDefaultPresubmitTriggers;
+    return _kDefaultPresubmitTriggers;
   }
 
   static List<DateTime> _extractHolidays(YamlMap map) {
@@ -543,7 +543,7 @@ class TriageConfig {
     if (effectiveAgentAccounts.isNotEmpty)
       'agent_accounts': effectiveAgentAccounts,
     'team_members_count': teamMembers.length,
-    if (teamMembers.length <= kMaxInlineTeamMembers)
+    if (teamMembers.length <= _kMaxInlineTeamMembers)
       'team_members': teamMembers,
     'team_orgs': teamOrgs,
     'primary_orgs': primaryOrgs,

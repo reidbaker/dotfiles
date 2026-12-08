@@ -146,9 +146,29 @@ class TrustChecker {
       );
     }
 
-    final List<Map<String, dynamic>> commits;
+    final commits = await _fetchCommits(repo, number);
+
+    final seen = <String, String>{};
+    void add(String login) =>
+        seen.putIfAbsent(login.toLowerCase(), () => login);
+
+    final author = (prRes.stdout as String).trim();
+    if (author.isNotEmpty) add(author);
+
+    for (final commit in commits) {
+      for (final role in const ['author', 'committer']) {
+        add(_commitLogin(commit, role));
+      }
+    }
+    return seen.values.toList()..sort();
+  }
+
+  Future<List<Map<String, dynamic>>> _fetchCommits(
+    String repo,
+    int number,
+  ) async {
     try {
-      commits = flattenSlurpedPages(
+      return flattenSlurpedPages(
         await ghJson(_runner, [
           'api',
           '--paginate',
@@ -161,28 +181,14 @@ class TrustChecker {
         'could not list commits for $repo#$number: ${e.message}'.trim(),
       );
     }
+  }
 
-    final seen = <String, String>{};
-    void add(String login) =>
-        seen.putIfAbsent(login.toLowerCase(), () => login);
-
-    final author = (prRes.stdout as String).trim();
-    if (author.isNotEmpty) add(author);
-
-    for (final commit in commits) {
-      for (final role in const ['author', 'committer']) {
-        final user = commit[role];
-        final login = user is Map ? user['login'] as String? : null;
-        if (login != null && login.isNotEmpty) {
-          add(login);
-        } else {
-          final email = (commit['commit']?[role]?['email'] ?? 'unknown')
-              .toString();
-          add('<unlinked:$email>');
-        }
-      }
-    }
-    return seen.values.toList()..sort();
+  static String _commitLogin(Map<String, dynamic> commit, String role) {
+    final user = commit[role];
+    final login = user is Map ? user['login'] as String? : null;
+    if (login != null && login.isNotEmpty) return login;
+    final email = (commit['commit']?[role]?['email'] ?? 'unknown').toString();
+    return '<unlinked:$email>';
   }
 
   Future<LoginVerdict> _verdictFor(
