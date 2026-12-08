@@ -25,11 +25,16 @@ jobs:
       - name: Validate skills with skills_lint
         run: dart run skills_lint
 
+      - name: Check agent doc sizes and rule frontmatter
+        run: dart run bin/check_agent_doc_sizes.dart
+
       - name: Static Analysis
-        run: dart analyze --fatal-infos
+        run: |
+          dart analyze --fatal-infos
+          dart analyze --fatal-infos .agents/skills
 
       - name: Check Cognitive Complexity (ceiling <= 15)
-        run: dart run cognitive_complexity --fail-threshold 15 lib bin test
+        run: dart run cognitive_complexity --fail-threshold 15 lib bin test .agents/skills
 
       - name: Run unit tests
         run: dart test

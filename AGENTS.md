@@ -9,8 +9,8 @@
 ## Commands & Workflow
 - **Lint Skills**: `dart run skills_lint`
 - **Check Doc Sizes**: `dart run bin/check_agent_doc_sizes.dart` (`AGENTS.md` + enabled `always_on` rules per machine <= 15k chars; valid rule frontmatter; each `SKILL.md` <= 25k)
-- **Static Analysis**: `dart analyze --fatal-infos`
-- **Check Complexity**: `dart run cognitive_complexity --fail-threshold 15 lib bin test`
+- **Static Analysis**: `dart analyze --fatal-infos` and `dart analyze --fatal-infos .agents/skills`
+- **Check Complexity**: `dart run cognitive_complexity --fail-threshold 15 lib bin test .agents/skills`
 - **Run Tests**: `dart test`
 - **Sync System**: `dart run bin/sync_agents.dart`
 

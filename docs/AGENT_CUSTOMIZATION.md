@@ -65,10 +65,9 @@ prompt_section_customization:
 
 ## 3. Critical Configuration Requirements & Root Causes
 
-1. **Target Directory Mismatch (`~/.agents` vs `~/.gemini/config`)**:
-   * `sync_agents.dart` links agents to `~/.agents/agents/` and skills to `~/.agents/skills/`.
-   * While `~/.agents/` is a standard cross-runtime directory for tools like Claude/Codex, the runtime only scans `~/.gemini/config/` by default.
-   * Without symlinks or JSON registration in `~/.gemini/config/`, the runtime does not index `~/.agents/` directly.
+1. **Target Directory Layout (`~/.agents` vs `~/.gemini/config`)**:
+   * `sync_agents.dart` links skills into `~/.agents/skills/` (and relative workspace links into `<dotfilesDir>/.gemini/skills/`), creates the `~/.gemini/config/skills -> ~/.agents/skills` symlink when absent, links rules into `~/.gemini/config/rules/`, and links agent personas into `~/.agents/agents/`.
+   * While `~/.agents/` is a standard cross-runtime directory for tools like Claude/Codex, the Gemini runtime scans `~/.gemini/config/` by default; `~/.gemini/config/skills` bridges skills automatically, while personas in `~/.agents/agents/` are not yet linked into `~/.gemini/config/agents/`.
 
 2. **Placement of `mainAgent: true`**:
    * `mainAgent: true` is a field on the `AgentScriptItem` manifest (`agent.json` or frontmatter for `.md` agents).
@@ -83,21 +82,14 @@ prompt_section_customization:
 
 ---
 
-## 4. Recommended Updates for `AgentSyncer` (`lib/agent_syncer.dart`)
+## 4. Current `AgentSyncer` Behavior (`lib/agent_syncer.dart`)
 
-To automate this workflow on future `dart run bin/sync_agents.dart` runs:
+Running `dart run bin/sync_agents.dart` currently manages these targets:
 
-### A. Add Target Paths for `~/.gemini/config/`
-```dart
-String get geminiConfigDir => pathContext.join(homeDir, '.gemini', 'config');
-String get geminiAgentsDir => pathContext.join(geminiConfigDir, 'agents');
-String get geminiConfigSkillsDir => pathContext.join(geminiConfigDir, 'skills');
-```
-
-### B. Update Sync Targets in `AgentSyncer`
 1. **Skills**:
-   * Replace legacy `~/.gemini/skills` target with `~/.gemini/config/skills/` (or symlink `~/.gemini/config/skills` directly to `~/.agents/skills`).
-2. **Agents**:
-   * Link custom agent directories into both `~/.agents/agents/<name>` and `~/.gemini/config/agents/<name>`.
-3. **JSON Configs (Optional / Redundant backup)**:
-   * Write `~/.gemini/config/agents.json` and `~/.gemini/config/skills.json` manifests pointing to `~/.agents/`.
+   * Links enabled custom, external, and third-party skills into `~/.agents/skills/<name>` and `<dotfilesDir>/.gemini/skills/<name>`.
+   * Ensures `~/.gemini/config/skills` symlinks to `~/.agents/skills` when missing.
+2. **Rules**:
+   * Links machine-enabled `.agents/rules/*.md` files into `~/.gemini/config/rules/<name>`, backs up conflicting regular files to `.bak`, and prunes dangling symlinks for deleted rules.
+3. **Agent Personas**:
+   * Links `.agents/agents/<name>` into `~/.agents/agents/<name>` only. Linking personas into `~/.gemini/config/agents/<name>` (or registering `~/.gemini/config/agents.json`) remains an optional future follow-up if needed.
