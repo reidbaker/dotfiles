@@ -9,7 +9,7 @@ enum SyncActionType {
   /// An outdated or differing symlink was updated.
   updated,
 
-  /// An existing real directory was backed up to .bak and replaced with a symlink.
+  /// An existing real file or directory was backed up to .bak and replaced with a symlink.
   backedUpAndLinked,
 
   /// The entry was skipped (e.g., missing SKILL.md, duplicate, or invalid directory).

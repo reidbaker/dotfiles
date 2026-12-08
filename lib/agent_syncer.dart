@@ -253,7 +253,10 @@ class AgentSyncer {
       rulesDirPath: rulesSrcDir,
       selector: machineSelector,
     );
-    final actions = [for (final file in enabled) _linkRuleFile(file.path)];
+    final actions = [
+      for (final file in enabled)
+        linkEntry(srcPath: file.path, targetParentDir: rulesTargetDir),
+    ];
     for (final file in disabled) {
       _unlinkIfTargeting(file.path, rulesTargetDir);
     }
@@ -282,32 +285,6 @@ class AgentSyncer {
         _log('  [UNLINK] ${pathContext.basename(link.path)} -> removed rule');
       }
     }
-  }
-
-  SyncAction _linkRuleFile(String srcFilePath) {
-    final name = pathContext.basename(srcFilePath);
-    final destLinkPath = pathContext.join(rulesTargetDir, name);
-    final destType = fs.typeSync(destLinkPath, followLinks: false);
-    if (destType == FileSystemEntityType.link) {
-      return _handleExistingLink(
-        destLinkPath: destLinkPath,
-        name: name,
-        targetParentDir: rulesTargetDir,
-        linkTarget: srcFilePath,
-        srcPath: srcFilePath,
-      );
-    }
-    if (destType == FileSystemEntityType.file && !dryRun) {
-      fs.file(destLinkPath).renameSync('$destLinkPath.bak');
-    }
-    return _createNewLink(
-      destLinkPath: destLinkPath,
-      name: name,
-      targetParentDir: rulesTargetDir,
-      linkTarget: srcFilePath,
-      srcPath: srcFilePath,
-      destType: FileSystemEntityType.notFound,
-    );
   }
 
   List<SyncAction> _syncSingleSkill(
@@ -413,7 +390,10 @@ class AgentSyncer {
     return actions;
   }
 
-  /// Links a single source directory into [targetParentDir].
+  /// Links a single source file or directory into [targetParentDir].
+  ///
+  /// Existing regular files or directories at the target path are renamed to
+  /// `.bak` before creating the symlink.
   SyncAction linkEntry({
     required String srcPath,
     required String targetParentDir,
@@ -448,11 +428,21 @@ class AgentSyncer {
         linkTarget: linkTarget,
         srcPath: srcPath,
       ),
-      FileSystemEntityType.directory => _handleExistingDirectory(
+      FileSystemEntityType.directory => _backupAndLink(
         destLinkPath: destLinkPath,
         name: name,
         linkTarget: linkTarget,
         srcPath: srcPath,
+        entity: fs.directory(destLinkPath),
+        kind: 'directory',
+      ),
+      FileSystemEntityType.file => _backupAndLink(
+        destLinkPath: destLinkPath,
+        name: name,
+        linkTarget: linkTarget,
+        srcPath: srcPath,
+        entity: fs.file(destLinkPath),
+        kind: 'file',
       ),
       _ => _createNewLink(
         destLinkPath: destLinkPath,
@@ -460,7 +450,6 @@ class AgentSyncer {
         targetParentDir: targetParentDir,
         linkTarget: linkTarget,
         srcPath: srcPath,
-        destType: destType,
       ),
     };
   }
@@ -505,18 +494,20 @@ class AgentSyncer {
     );
   }
 
-  SyncAction _handleExistingDirectory({
+  SyncAction _backupAndLink({
     required String destLinkPath,
     required String name,
     required String linkTarget,
     required String srcPath,
+    required FileSystemEntity entity,
+    required String kind,
   }) {
-    final backupPath = '$destLinkPath.bak';
+    final backupPath = _availableBackupPath(destLinkPath);
     _log(
-      '  [BACKUP] Existing directory found at $destLinkPath. Backing up to $backupPath',
+      '  [BACKUP] Existing $kind found at $destLinkPath. Backing up to $backupPath',
     );
     if (!dryRun) {
-      fs.directory(destLinkPath).renameSync(backupPath);
+      entity.renameSync(backupPath);
       fs.link(destLinkPath).createSync(linkTarget);
     }
     return SyncAction(
@@ -524,8 +515,19 @@ class AgentSyncer {
       sourcePath: srcPath,
       targetPath: destLinkPath,
       type: SyncActionType.backedUpAndLinked,
-      message: 'Backed up existing directory to $backupPath',
+      message: 'Backed up existing $kind to $backupPath',
     );
+  }
+
+  String _availableBackupPath(String destLinkPath) {
+    var candidate = '$destLinkPath.bak';
+    var suffix = 1;
+    while (fs.typeSync(candidate, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      candidate = '$destLinkPath.bak.$suffix';
+      suffix++;
+    }
+    return candidate;
   }
 
   SyncAction _createNewLink({
@@ -534,12 +536,8 @@ class AgentSyncer {
     required String targetParentDir,
     required String linkTarget,
     required String srcPath,
-    required FileSystemEntityType destType,
   }) {
     if (!dryRun) {
-      if (destType == FileSystemEntityType.file) {
-        fs.file(destLinkPath).deleteSync();
-      }
       fs.link(destLinkPath).createSync(linkTarget);
     }
     _log(
