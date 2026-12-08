@@ -229,7 +229,7 @@ List<ThreadComment> unansweredThreads(PrSnapshot pr, Set<String> answerers) {
 
 /// The human reviewers, other than the answerers, whose latest review
 /// requests changes.
-List<String> changesRequestedBy(PrSnapshot pr, Set<String> answerers) {
+List<String> _changesRequestedBy(PrSnapshot pr, Set<String> answerers) {
   final answering = _answering(pr, answerers);
   return [
     for (final r in pr.opinionatedReviews)
@@ -293,7 +293,7 @@ ReadyVerdict judgeReadiness(
       'other than the answerers',
     );
   }
-  final blockers = changesRequestedBy(pr, answerers);
+  final blockers = _changesRequestedBy(pr, answerers);
   if (blockers.isNotEmpty) {
     reasons.add('changes requested by ${_listSome(blockers)}');
   }
@@ -361,7 +361,7 @@ class ReadyChecker {
       '--paginate',
       '--slurp',
     ]);
-    final commits = parseCommitPages(commitPages);
+    final commits = _parseCommitPages(commitPages);
     final first = parseThreadPage(await _threadPage(spec, null));
     final threads = [...first.threads];
     var cursor = first.nextCursor;
@@ -418,7 +418,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
 
 /// Parses `gh api repos/<o>/<r>/pulls/<n>/commits --paginate --slurp`
 /// output, which wraps each page in an outer array.
-List<PrCommit> parseCommitPages(Object? pages) => [
+List<PrCommit> _parseCommitPages(Object? pages) => [
   for (final row in flattenSlurpedPages(pages))
     PrCommit(
       sha: row['sha'] as String,

@@ -154,35 +154,29 @@ final class PrStats {
     List<Map<String, Object?>> prs, {
     required DateTime since,
   }) {
-    final inWindow = [
-      for (final pr in prs)
-        if (_createdSince(pr, since)) pr,
-    ];
-    final merged = [
-      for (final pr in inWindow)
-        if (_date(pr['mergedAt']) != null) pr,
-    ];
-    final humanMerged = [
+    final inWindow = prs.where((pr) => _createdSince(pr, since)).toList();
+    final merged = inWindow
+        .where((pr) => _date(pr['mergedAt']) != null)
+        .toList();
+    final humanReviews = [
       for (final pr in merged)
-        if (!isBotAuthor(pr['author'])) pr,
+        if (!isBotAuthor(pr['author'])) humanReviewersOf(pr),
     ];
-    final reviewers = [for (final pr in humanMerged) ...humanReviewersOf(pr)];
-    final reviewerCounts = countBy(reviewers);
+    final reviewerCounts = countBy(humanReviews.expand((r) => r));
+    final humanAuthors = [
+      for (final pr in inWindow)
+        if (!isBotAuthor(pr['author'])) loginOf(pr['author']),
+    ];
     return PrStats._(
       opened: inWindow.length,
       merged: merged.length,
-      mergedWithoutReview: humanMerged
-          .where((pr) => humanReviewersOf(pr).isEmpty)
-          .length,
-      botAuthored: inWindow.where((pr) => isBotAuthor(pr['author'])).length,
-      authors: countBy([
-        for (final pr in inWindow)
-          if (!isBotAuthor(pr['author'])) loginOf(pr['author']),
-      ]),
+      mergedWithoutReview: humanReviews.where((r) => r.isEmpty).length,
+      botAuthored: inWindow.length - humanAuthors.length,
+      authors: countBy(humanAuthors),
       reviewers: reviewerCounts,
-      topReviewerShare: humanMerged.isEmpty || reviewerCounts.isEmpty
+      topReviewerShare: humanReviews.isEmpty || reviewerCounts.isEmpty
           ? null
-          : reviewerCounts.values.first / humanMerged.length,
+          : reviewerCounts.values.first / humanReviews.length,
     );
   }
 
@@ -315,7 +309,7 @@ final class IssueStats {
 }
 
 /// Run conclusions that count as failures.
-const Set<String> kFailedConclusions = {
+const Set<String> _kFailedConclusions = {
   'failure',
   'timed_out',
   'startup_failure',
@@ -326,7 +320,7 @@ const Set<String> kFailedConclusions = {
 /// empty) is left out so unapproved fork runs and skipped jobs don't skew
 /// failure rates or durations.
 bool _isScoredConclusion(String c) =>
-    c == 'success' || kFailedConclusions.contains(c);
+    c == 'success' || _kFailedConclusions.contains(c);
 
 /// CI reliability and speed.
 final class CiStats {
@@ -339,7 +333,7 @@ final class CiStats {
         if (r['conclusion'] case final String c when _isScoredConclusion(c)) r,
     ];
     final failures = finished
-        .where((r) => kFailedConclusions.contains(r['conclusion']))
+        .where((r) => _kFailedConclusions.contains(r['conclusion']))
         .length;
     final minutes = [
       for (final r in finished)

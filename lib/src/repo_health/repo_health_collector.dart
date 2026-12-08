@@ -11,13 +11,13 @@ import 'repo_health_stats.dart';
 const int kListLimit = 1000;
 
 /// GitHub search returns at most this many results per query.
-const int kSearchCap = 1000;
+const int _kSearchCap = 1000;
 
 /// Days per search slice when fetching a window of PRs or issues.
-const int kSliceDays = 6;
+const int _kSliceDays = 6;
 
 /// How many CI runs to sample.
-const int kRunLimit = 400;
+const int _kRunLimit = 400;
 
 /// Thrown when a `git` or `gh` call fails or returns unreadable output.
 final class RepoHealthException implements Exception {
@@ -136,7 +136,7 @@ final class RepoHealthCollector {
       '--limit', '$listLimit', '--json', 'createdAt',
     ]);
     final runs = await _ghList([
-      'run', 'list', '-R', repo, '--limit', '$kRunLimit', //
+      'run', 'list', '-R', repo, '--limit', '$_kRunLimit', //
       '--json', 'conclusion,createdAt,updatedAt',
       if (workflow != null) ...['--workflow', workflow],
     ]);
@@ -159,7 +159,7 @@ final class RepoHealthCollector {
         if (prsCut) 'prs',
         if (issuesCut) 'issues',
         if (open.length >= listLimit) 'open_by_month',
-        if (runs.length >= kRunLimit) 'ci',
+        if (runs.length >= _kRunLimit) 'ci',
       ],
     );
   }
@@ -168,7 +168,7 @@ final class RepoHealthCollector {
   static const _issueFields = 'number,author,createdAt,closedAt';
 
   /// Fetches `gh <kind> list` items created from [since] to now, in date
-  /// slices of [kSliceDays] so no slice reaches GitHub search's 1000-result
+  /// slices of [_kSliceDays] so no slice reaches GitHub search's 1000-result
   /// cap. Returns the items (deduplicated by number) and whether any slice
   /// still hit a cap, meaning the list undercounts.
   Future<(List<Map<String, Object?>>, bool)> _windowList(
@@ -176,11 +176,11 @@ final class RepoHealthCollector {
     String fields,
     DateTime since,
   ) async {
-    final cap = listLimit < kSearchCap ? listLimit : kSearchCap;
+    final cap = listLimit < _kSearchCap ? listLimit : _kSearchCap;
     final byNumber = <Object?, Map<String, Object?>>{};
     var cut = false;
     for (var start = since; !start.isAfter(_now);) {
-      final candidateEnd = start.add(const Duration(days: kSliceDays));
+      final candidateEnd = start.add(const Duration(days: _kSliceDays));
       final end = candidateEnd.isAfter(_now) ? _now : candidateEnd;
       final slice = await _ghList([
         kind, 'list', '-R', repo, '--state', 'all', '--limit', '$cap', //
@@ -331,25 +331,33 @@ final class RepoHealthCollector {
     if (result.exitCode != 0 || '${result.stdout}'.trim().isEmpty) {
       throw RepoHealthException('--pieces $root', 'not a directory at HEAD');
     }
+    return _parseLsTreeOutput('${result.stdout}', rel);
+  }
+
+  static (List<String>, Set<String>) _parseLsTreeOutput(
+    String output,
+    String rel,
+  ) {
     final dirs = <String>[];
     final submodules = <String>{};
     var hasFiles = false;
-    for (final line in '${result.stdout}'.split('\x00')) {
+    for (final line in output.split('\x00')) {
       // `<mode> <type> <sha>\t<path>`
       if (line.split('\t') case [final meta, final path]
           when !p.posix.basename(path).startsWith('.')) {
-        final type = meta.split(' ').elementAtOrNull(1);
-        if (type == 'tree') {
-          dirs.add(path);
-        } else if (type == 'commit') {
-          dirs.add(path);
-          submodules.add(path);
-        } else {
-          hasFiles = true;
+        switch (meta.split(' ').elementAtOrNull(1)) {
+          case 'tree':
+            dirs.add(path);
+          case 'commit':
+            dirs.add(path);
+            submodules.add(path);
+          default:
+            hasFiles = true;
         }
       }
     }
-    return ([...dirs, if (hasFiles) rel == '.' ? '*' : '$rel/*'], submodules);
+    final loosePiece = rel == '.' ? '*' : '$rel/*';
+    return ([...dirs, if (hasFiles) loosePiece], submodules);
   }
 
   Future<List<(String, List<String>)>?> _codeowners() async {

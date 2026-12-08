@@ -76,16 +76,20 @@ Future<void> main(List<String> args) async {
     return;
   }
 
-  if (opts.flag('json')) {
-    stdout.writeln(const JsonEncoder.withIndent('  ').convert(report.toJson()));
-  } else {
-    for (final v in report.verdicts) {
-      stdout.writeln(
-        '${v.trusted ? 'TRUSTED  ' : 'UNTRUSTED'} ${v.login} (${v.via})',
-      );
-    }
-  }
+  _printReport(report, asJson: opts.flag('json'));
   exitCode = report.allTrusted ? _exitTrusted : _exitUntrusted;
+}
+
+void _printReport(TrustReport report, {required bool asJson}) {
+  if (asJson) {
+    stdout.writeln(const JsonEncoder.withIndent('  ').convert(report.toJson()));
+    return;
+  }
+  for (final v in report.verdicts) {
+    stdout.writeln(
+      '${v.trusted ? 'TRUSTED  ' : 'UNTRUSTED'} ${v.login} (${v.via})',
+    );
+  }
 }
 
 /// `bin/gh_read_as`, next to this script.
