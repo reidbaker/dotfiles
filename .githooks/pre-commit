@@ -20,9 +20,10 @@ fi
 dart run skills_lint
 dart run bin/check_agent_doc_sizes.dart
 
-# 3. Run Dart analyzer, cognitive complexity, and unit tests when Dart/pubspec files change.
-if git diff --cached --name-only | grep -qE '(\.dart$|pubspec\.yaml$|analysis_options\.yaml$)'; then
+# 3. Run Dart analyzer, cognitive complexity, and unit tests when Dart/config/hook files change.
+if git diff --cached --name-only | grep -qE '(\.dart$|pubspec\.yaml$|analysis_options\.yaml$|skills_lint\.yaml$|\.githooks/pre-commit$|\.github/workflows/)'; then
   dart analyze --fatal-infos
-  dart run cognitive_complexity --fail-threshold 15 lib bin test
+  dart analyze --fatal-infos .agents/skills
+  dart run cognitive_complexity --fail-threshold 15 lib bin test .agents/skills
   dart test
 fi

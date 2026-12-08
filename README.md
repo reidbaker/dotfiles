@@ -33,7 +33,17 @@ To run validation and tests locally:
 
 ```bash
 dart run skills_lint
+dart run bin/check_agent_doc_sizes.dart
+dart analyze --fatal-infos
+dart analyze --fatal-infos .agents/skills
+dart run cognitive_complexity --fail-threshold 15 lib bin test .agents/skills
 dart test
+```
+
+On a fresh clone, enable the tracked pre-commit hook:
+
+```bash
+git config core.hooksPath .githooks
 ```
 
 ---
