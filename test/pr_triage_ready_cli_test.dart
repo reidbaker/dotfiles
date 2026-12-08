@@ -1,80 +1,120 @@
-@TestOn('posix')
-library;
-
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dotfiles/src/pr_triage/cli.dart';
+import 'package:file/memory.dart';
 import 'package:test/test.dart';
 
-/// End-to-end checks of `--ready` exit codes and output. A fake `gh` on PATH
-/// answers from fixture files, so no network is touched.
-void main() {
-  final head = 'c' * 40;
-  final commits = jsonEncode([
-    [
-      {
-        'sha': head,
-        'parents': [
-          {'sha': 'e' * 40},
-        ],
-      },
-    ],
-  ]);
-  final threads = jsonEncode({
-    'data': {
-      'repository': {
-        'pullRequest': {
-          'author': {'login': 'agent'},
-          'headRefOid': head,
-          'reviewThreads': {
-            'pageInfo': {'hasNextPage': false},
-            'nodes': <Object>[],
-          },
+import 'fake_gh.dart';
+
+final _head = 'c' * 40;
+
+final _commitsJson = jsonEncode([
+  [
+    {
+      'sha': _head,
+      'parents': [
+        {'sha': 'e' * 40},
+      ],
+    },
+  ],
+]);
+
+String _threadsPayload({
+  String author = 'agent',
+  List<(String, String)> comments = const [],
+}) => jsonEncode({
+  'data': {
+    'repository': {
+      'pullRequest': {
+        'author': {'login': author},
+        'headRefOid': _head,
+        'reviewThreads': {
+          'pageInfo': {'hasNextPage': false},
+          'nodes': [
+            if (comments.isNotEmpty)
+              {
+                'isResolved': false,
+                'comments': {
+                  'nodes': [
+                    for (final (login, body) in comments)
+                      {
+                        'author': {'login': login, '__typename': 'User'},
+                        'body': body,
+                        'createdAt': '2026-11-02T00:00:00Z',
+                        'url': 'u-$login',
+                      },
+                  ],
+                },
+              },
+          ],
         },
       },
     },
-  });
+  },
+});
 
-  late Directory dir;
-  late Map<String, String> env;
+typedef _CliResult = ({int exitCode, String stdout, String stderr});
 
-  setUp(() async {
-    dir = await Directory.systemTemp.createTemp('fake_gh_ready');
-    File('${dir.path}/commits.json').writeAsStringSync(commits);
-    File('${dir.path}/threads.json').writeAsStringSync(threads);
-    final gh = File('${dir.path}/gh')
-      ..writeAsStringSync(
-        '#!/bin/sh\n'
-        'case "\$2" in\n'
-        '  graphql) cat "${dir.path}/threads.json" ;;\n'
-        '  *) cat "${dir.path}/commits.json" ;;\n'
-        'esac\n',
-      );
-    await Process.run('chmod', ['+x', gh.path]);
-    env = {'PATH': '${dir.path}:${Platform.environment['PATH']}'};
-  });
-  tearDown(() => dir.delete(recursive: true));
+/// Runs `runPrTriageCli` in-process against [fs] and an in-memory `gh` runner.
+Future<_CliResult> _runInProcess(
+  List<String> args, {
+  required MemoryFileSystem fs,
+  required String threadsJson,
+  String? agent = 'agent',
+  bool readyFlag = true,
+}) async {
+  final out = StringBuffer();
+  final err = StringBuffer();
+  final code = await runPrTriageCli(
+    [
+      if (readyFlag) '--ready',
+      if (readyFlag && agent != null) ...['--agent', agent],
+      ...args,
+    ],
+    fs: fs,
+    runner: (exe, a) async => ProcessResult(
+      0,
+      0,
+      a.length > 1 && a[1] == 'graphql' ? threadsJson : _commitsJson,
+      '',
+    ),
+    out: out,
+    err: err,
+    homeDir: '/home/agent',
+  );
+  return (exitCode: code, stdout: out.toString(), stderr: err.toString());
+}
 
-  /// Runs `--ready` with [args], passing `--agent` [agent] unless it is null.
-  Future<ProcessResult> run(List<String> args, {String? agent = 'agent'}) =>
-      Process.run(Platform.resolvedExecutable, [
-        'run',
-        'bin/pr_triage.dart',
-        '--ready',
-        if (agent != null) ...['--agent', agent],
-        ...args,
-      ], environment: env);
-
-  String writeLog(String sha) {
-    final path = '${dir.path}/review-log.jsonl';
-    File(path).writeAsStringSync(
+String _writeLog(MemoryFileSystem fs, String sha) {
+  const path = '/logs/review-log.jsonl';
+  fs.file(path)
+    ..createSync(recursive: true)
+    ..writeAsStringSync(
       '${jsonEncode({'event': 'review', 'skill': 'adversarial-review', 'repo': 'o/r', 'reviewed_sha': sha})}\n',
     );
-    return path;
-  }
+  return path;
+}
+
+void main() {
+  late MemoryFileSystem fs;
+  late String threadsJson;
+
+  setUp(() {
+    fs = MemoryFileSystem();
+    threadsJson = _threadsPayload();
+  });
+
+  Future<_CliResult> run(List<String> args, {String? agent = 'agent'}) =>
+      _runInProcess(args, fs: fs, threadsJson: threadsJson, agent: agent);
 
   test('prints READY and exits 0 when the head is reviewed', () async {
-    final res = await run(['--pr', 'o/r#7', '--review-log', writeLog(head)]);
+    final res = await run([
+      '--pr',
+      'o/r#7',
+      '--review-log',
+      _writeLog(fs, _head),
+    ]);
     expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
     expect(res.stdout, 'READY o/r#7\n');
   });
@@ -84,10 +124,10 @@ void main() {
       '--pr',
       'o/r#7,x/y#8',
       '--review-log',
-      writeLog(head),
+      _writeLog(fs, _head),
     ]);
     expect(res.exitCode, 1, reason: '${res.stdout}\n${res.stderr}');
-    expect(const LineSplitter().convert(res.stdout as String), [
+    expect(const LineSplitter().convert(res.stdout), [
       'READY o/r#7',
       startsWith('NOT READY x/y#8: no adversarial-review entry'),
     ]);
@@ -98,57 +138,21 @@ void main() {
       '--pr',
       'o/r#7',
       '--review-log',
-      '${dir.path}/missing.jsonl',
+      '/logs/missing.jsonl',
     ]);
     expect(res.exitCode, 1);
     expect(res.stderr, contains('no review log at'));
     expect(res.stdout, startsWith('NOT READY o/r#7'));
   });
 
-  /// Writes one unresolved thread on a PR by [author], with one comment for
-  /// each (login, body) pair of [comments], in order.
-  void writeThread(String author, List<(String, String)> comments) {
-    File('${dir.path}/threads.json').writeAsStringSync(
-      jsonEncode({
-        'data': {
-          'repository': {
-            'pullRequest': {
-              'author': {'login': author},
-              'headRefOid': head,
-              'reviewThreads': {
-                'pageInfo': {'hasNextPage': false},
-                'nodes': [
-                  {
-                    'isResolved': false,
-                    'comments': {
-                      'nodes': [
-                        for (final (login, body) in comments)
-                          {
-                            'author': {'login': login, '__typename': 'User'},
-                            'body': body,
-                            'createdAt': '2026-11-02T00:00:00Z',
-                            'url': 'u-$login',
-                          },
-                      ],
-                    },
-                  },
-                ],
-              },
-            },
-          },
-        },
-      }),
-    );
-  }
-
   test('--agent decides whose reply answers a thread', () async {
-    writeThread('reidbaker', [
-      ('matt561', 'Rename this.'),
-      ('helper-agent', 'Done.'),
-    ]);
-    final log = writeLog(head);
+    threadsJson = _threadsPayload(
+      author: 'reidbaker',
+      comments: [('matt561', 'Rename this.'), ('helper-agent', 'Done.')],
+    );
+    final log = _writeLog(fs, _head);
     final other = await run(['--pr', 'o/r#7', '--review-log', log]);
-    expect(other.exitCode, 1, reason: '${other.stdout}');
+    expect(other.exitCode, 1, reason: other.stdout);
     expect(other.stdout, contains('u-helper-agent'));
     final helper = await run([
       '--pr',
@@ -156,7 +160,7 @@ void main() {
       '--review-log',
       log,
     ], agent: 'helper-agent');
-    expect(helper.exitCode, 0, reason: '${helper.stdout}');
+    expect(helper.exitCode, 0, reason: helper.stdout);
   });
 
   test('exits 64 without --agent', () async {
@@ -164,56 +168,70 @@ void main() {
       '--pr',
       'o/r#7',
       '--review-log',
-      writeLog(head),
+      _writeLog(fs, _head),
     ], agent: null);
     expect(res.exitCode, 64);
     expect(res.stderr, contains('--ready requires --agent'));
   });
 
   test("on the user's own PR, the user's request still waits", () async {
-    // Without --agent, the PR author would be the answerer.
-    writeThread('reidbaker', [
-      ('matt561', 'Rename this.'),
-      ('reidbaker', '+1 please fix'),
-    ]);
+    threadsJson = _threadsPayload(
+      author: 'reidbaker',
+      comments: [('matt561', 'Rename this.'), ('reidbaker', '+1 please fix')],
+    );
     final res = await run([
       '--pr',
       'o/r#7',
       '--review-log',
-      writeLog(head),
+      _writeLog(fs, _head),
     ], agent: 'reidbaker-agent');
-    expect(res.exitCode, 1, reason: '${res.stdout}');
+    expect(res.exitCode, 1, reason: res.stdout);
     expect(res.stdout, contains('u-reidbaker'));
   });
 
   test('a reidbaker request waits for the agent and is quoted', () async {
-    writeThread('agent', [
-      ('matt561', 'Rename this.'),
-      ('reidbaker', '+1 please fix'),
+    threadsJson = _threadsPayload(
+      comments: [('matt561', 'Rename this.'), ('reidbaker', '+1 please fix')],
+    );
+    final res = await run([
+      '--pr',
+      'o/r#7',
+      '--review-log',
+      _writeLog(fs, _head),
     ]);
-    final res = await run(['--pr', 'o/r#7', '--review-log', writeLog(head)]);
-    expect(res.exitCode, 1, reason: '${res.stdout}');
+    expect(res.exitCode, 1, reason: res.stdout);
     expect(res.stdout, contains('reidbaker at u-reidbaker: "+1 please fix"'));
   });
 
   test('a reidbaker settling reply still waits for the agent', () async {
-    writeThread('agent', [
-      ('matt561', 'Rename this?'),
-      ('reidbaker', 'Fine as is.'),
+    threadsJson = _threadsPayload(
+      comments: [('matt561', 'Rename this?'), ('reidbaker', 'Fine as is.')],
+    );
+    final res = await run([
+      '--pr',
+      'o/r#7',
+      '--review-log',
+      _writeLog(fs, _head),
     ]);
-    final res = await run(['--pr', 'o/r#7', '--review-log', writeLog(head)]);
-    expect(res.exitCode, 1, reason: '${res.stdout}');
+    expect(res.exitCode, 1, reason: res.stdout);
     expect(res.stdout, contains('reidbaker at u-reidbaker: "Fine as is."'));
   });
 
   test('an agent reply after reidbaker answers the thread', () async {
-    writeThread('agent', [
-      ('matt561', 'Rename this?'),
-      ('reidbaker', 'Fine as is.'),
-      ('agent', 'Keeping the name; no change needed.'),
+    threadsJson = _threadsPayload(
+      comments: [
+        ('matt561', 'Rename this?'),
+        ('reidbaker', 'Fine as is.'),
+        ('agent', 'Keeping the name; no change needed.'),
+      ],
+    );
+    final res = await run([
+      '--pr',
+      'o/r#7',
+      '--review-log',
+      _writeLog(fs, _head),
     ]);
-    final res = await run(['--pr', 'o/r#7', '--review-log', writeLog(head)]);
-    expect(res.exitCode, 0, reason: '${res.stdout}');
+    expect(res.exitCode, 0, reason: res.stdout);
     expect(res.stdout, 'READY o/r#7\n');
   });
 
@@ -230,14 +248,14 @@ void main() {
       '--pr',
       '7',
       '--review-log',
-      writeLog(head),
+      _writeLog(fs, _head),
     ]);
     expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
     expect(res.stdout, 'READY o/r#7\n');
   });
 
   test('exits 64 on invalid --top, --limit, or --threads --ready', () async {
-    await _expectUsageErrors(env, const [
+    await _expectUsageErrors(fs, threadsJson, const [
       ['--top', 'abc'],
       ['--top', '-1'],
       ['--limit', '0'],
@@ -246,66 +264,90 @@ void main() {
   });
 
   test('accepts --top 0 and returns empty highlight lists', () async {
-    final configPath = '${dir.path}/config.yaml';
-    File(configPath).writeAsStringSync('accounts: [agent]\n');
-    File('${dir.path}/threads.json').writeAsStringSync(
-      jsonEncode({
-        'data': {
-          'search': {
-            'issueCount': 2,
-            'nodes': [
-              {
-                'number': 1,
-                'title': 'Authored PR',
-                'url': 'https://github.com/o/r/pull/1',
-                'repository': {'nameWithOwner': 'o/r'},
-                'author': {'login': 'agent'},
-                'mergeable': 'MERGEABLE',
-              },
-              {
-                'number': 2,
-                'title': 'Review PR',
-                'url': 'https://github.com/o/r/pull/2',
-                'repository': {'nameWithOwner': 'o/r'},
-                'author': {'login': 'teammate'},
-                'mergeable': 'MERGEABLE',
-              },
-            ],
-          },
+    const configPath = '/config.yaml';
+    fs.file(configPath)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('accounts: [agent]\n');
+    final searchJson = jsonEncode({
+      'data': {
+        'search': {
+          'issueCount': 2,
+          'nodes': [
+            {
+              'number': 1,
+              'title': 'Authored PR',
+              'url': 'https://github.com/o/r/pull/1',
+              'repository': {'nameWithOwner': 'o/r'},
+              'author': {'login': 'agent'},
+              'mergeable': 'MERGEABLE',
+            },
+            {
+              'number': 2,
+              'title': 'Review PR',
+              'url': 'https://github.com/o/r/pull/2',
+              'repository': {'nameWithOwner': 'o/r'},
+              'author': {'login': 'teammate'},
+              'mergeable': 'MERGEABLE',
+            },
+          ],
         },
-      }),
+      },
+    });
+    final res = await _runInProcess(
+      ['--config', configPath, '--top', '0', '--pr', 'o/r#1', '--pr', 'o/r#2'],
+      fs: fs,
+      threadsJson: searchJson,
+      readyFlag: false,
     );
-    final res = await Process.run(Platform.resolvedExecutable, [
-      'run',
-      'bin/pr_triage.dart',
-      '--config',
-      configPath,
-      '--top',
-      '0',
-      '--pr',
-      'o/r#1',
-      '--pr',
-      'o/r#2',
-    ], environment: env);
     expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
-    final payload = jsonDecode(res.stdout as String) as Map<String, dynamic>;
+    final payload = jsonDecode(res.stdout) as Map<String, dynamic>;
     expect(payload['my_work'], hasLength(1));
     expect(payload['review_queue'], hasLength(1));
     expect(payload['top_my_work'], isEmpty);
     expect(payload['top_review_queue'], isEmpty);
   });
-}
 
-Future<void> _expectUsageErrors(
-  Map<String, String> env,
-  List<List<String>> cases,
-) async {
-  for (final args in cases) {
+  test('subprocess smoke test: bin/pr_triage.dart --ready prints READY and exits 0', () async {
+    final dir = await Directory.systemTemp.createTemp('fake_gh_ready');
+    addTearDown(() => dir.delete(recursive: true));
+    File('${dir.path}/commits.json').writeAsStringSync(_commitsJson);
+    File('${dir.path}/threads.json').writeAsStringSync(_threadsPayload());
+    final logPath = '${dir.path}/review-log.jsonl';
+    File(logPath).writeAsStringSync(
+      '${jsonEncode({'event': 'review', 'skill': 'adversarial-review', 'repo': 'o/r', 'reviewed_sha': _head})}\n',
+    );
+    final env = fakeGh(dir, {
+      '"api graphql"': 'cat "${dir.path}/threads.json"',
+      '"api repos/o/r/pulls/7/commits"': 'cat "${dir.path}/commits.json"',
+    });
     final res = await Process.run(Platform.resolvedExecutable, [
       'run',
       'bin/pr_triage.dart',
-      ...args,
+      '--ready',
+      '--agent',
+      'agent',
+      '--pr',
+      'o/r#7',
+      '--review-log',
+      logPath,
     ], environment: env);
+    expect(res.exitCode, 0, reason: '${res.stdout}\n${res.stderr}');
+    expect(res.stdout, 'READY o/r#7\n');
+  }, testOn: 'posix');
+}
+
+Future<void> _expectUsageErrors(
+  MemoryFileSystem fs,
+  String threadsJson,
+  List<List<String>> cases,
+) async {
+  for (final args in cases) {
+    final res = await _runInProcess(
+      args,
+      fs: fs,
+      threadsJson: threadsJson,
+      readyFlag: false,
+    );
     expect(res.exitCode, 64, reason: '$args -> ${res.stdout}\n${res.stderr}');
   }
 }
