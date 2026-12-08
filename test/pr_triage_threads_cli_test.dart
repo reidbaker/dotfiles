@@ -1,30 +1,53 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dotfiles/src/pr_triage/cli.dart';
+import 'package:dotfiles/src/process_runner.dart';
 import 'package:test/test.dart';
 
-/// End-to-end check that `--threads` exits non-zero when a fetch fails. A
-/// fake `gh` on PATH fails every call, so no network is touched.
+import 'fake_gh.dart';
+
+typedef _CliResult = ({int exitCode, String stdout, String stderr});
+
+Future<_CliResult> _runThreadsCli(
+  List<String> args, {
+  ProcessRunner? runner,
+}) async {
+  final out = StringBuffer();
+  final err = StringBuffer();
+  final code = await runPrTriageCli(args, runner: runner, out: out, err: err);
+  return (exitCode: code, stdout: out.toString(), stderr: err.toString());
+}
+
+Future<ProcessResult> _mergedFollowUpFailingRunner(
+  String mergedJson,
+  String pageJson,
+  String exe,
+  List<String> args,
+) async {
+  final joined = args.join(' ');
+  if (joined.contains('--state open')) return ProcessResult(0, 0, '[]', '');
+  if (joined.contains('pullRequests')) {
+    return ProcessResult(0, 0, mergedJson, '');
+  }
+  if (joined.contains('graphql')) return ProcessResult(0, 0, pageJson, '');
+  if (joined.contains('--paginate')) return ProcessResult(0, 0, '[[]]', '');
+  return ProcessResult(0, 1, '', 'HTTP 502');
+}
+
+/// Checks `--threads` CLI exit codes, stderr reporting, and subprocess wiring.
 void main() {
   test('--threads exits non-zero when gh fails', () async {
-    final dir = await Directory.systemTemp.createTemp('fake_gh');
-    addTearDown(() => dir.delete(recursive: true));
-    final gh = File('${dir.path}/gh')
-      ..writeAsStringSync('#!/bin/sh\necho "HTTP 502" >&2\nexit 1\n');
-    await Process.run('chmod', ['+x', gh.path]);
-
-    final res = await Process.run(
-      Platform.resolvedExecutable,
-      ['run', 'bin/pr_triage.dart', '--threads', '--repo', 'o/r'],
-      environment: {'PATH': '${dir.path}:${Platform.environment['PATH']}'},
-    );
+    final res = await _runThreadsCli([
+      '--threads',
+      '--repo',
+      'o/r',
+    ], runner: (exe, args) async => ProcessResult(0, 1, '', 'HTTP 502'));
     expect(res.exitCode, 1, reason: '${res.stdout}\n${res.stderr}');
     expect(res.stderr, contains('fetch failed'));
-  }, testOn: 'posix');
+  });
 
   test('--threads exits non-zero when a follow-up lookup fails', () async {
-    final dir = await Directory.systemTemp.createTemp('fake_gh');
-    addTearDown(() => dir.delete(recursive: true));
     final now = DateTime.now().toUtc();
     final mergedAt = now.subtract(const Duration(hours: 1)).toIso8601String();
     final repliedAt = now.toIso8601String();
@@ -74,51 +97,23 @@ void main() {
         },
       },
     });
-    File('${dir.path}/merged.json').writeAsStringSync(merged);
-    File('${dir.path}/page.json').writeAsStringSync(page);
-    final gh = File('${dir.path}/gh')
-      ..writeAsStringSync("""#!/bin/sh
-d=${dir.path}
-case "\$*" in
-  *"--state open"*) echo '[]' ;;
-  *pullRequests*) cat "\$d/merged.json" ;;
-  *graphql*) cat "\$d/page.json" ;;
-  *--paginate*) echo '[[]]' ;;
-  *) echo "HTTP 502" >&2; exit 1 ;;
-esac
-""");
-    await Process.run('chmod', ['+x', gh.path]);
 
-    final res = await Process.run(
-      Platform.resolvedExecutable,
-      [
-        'run',
-        'bin/pr_triage.dart',
-        '--threads',
-        '--repo',
-        'o/r',
-        '--agent',
-        'bot',
-      ],
-      environment: {'PATH': '${dir.path}:${Platform.environment['PATH']}'},
+    final res = await _runThreadsCli(
+      ['--threads', '--repo', 'o/r', '--agent', 'bot'],
+      runner: (exe, args) =>
+          _mergedFollowUpFailingRunner(merged, page, exe, args),
     );
     expect(res.exitCode, 1, reason: '${res.stdout}\n${res.stderr}');
     expect(res.stderr, contains('repos/o/r/issues/9'));
-  }, testOn: 'posix');
+  });
 
   test('--threads without --repo is a usage error', () async {
-    final res = await Process.run(Platform.resolvedExecutable, [
-      'run',
-      'bin/pr_triage.dart',
-      '--threads',
-    ]);
+    final res = await _runThreadsCli(['--threads']);
     expect(res.exitCode, 64);
   });
 
   test('--threads rejects non-positive --pr as a usage error', () async {
-    final res = await Process.run(Platform.resolvedExecutable, [
-      'run',
-      'bin/pr_triage.dart',
+    final res = await _runThreadsCli([
       '--threads',
       '--repo',
       'o/r',
@@ -127,4 +122,23 @@ esac
     ]);
     expect(res.exitCode, 64);
   });
+
+  test(
+    'subprocess smoke test: bin/pr_triage.dart --threads exits 1 on gh error',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('fake_gh_threads');
+      addTearDown(() => dir.delete(recursive: true));
+      final env = fakeGh(dir, {'"pr list"': 'echo "HTTP 502" >&2; exit 1'});
+      final res = await Process.run(Platform.resolvedExecutable, [
+        'run',
+        'bin/pr_triage.dart',
+        '--threads',
+        '--repo',
+        'o/r',
+      ], environment: env);
+      expect(res.exitCode, 1, reason: '${res.stdout}\n${res.stderr}');
+      expect(res.stderr, contains('fetch failed'));
+    },
+    testOn: 'posix',
+  );
 }
