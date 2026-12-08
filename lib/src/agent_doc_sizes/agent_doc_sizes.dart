@@ -1,6 +1,5 @@
 import 'package:dotfiles/machine_selector.dart';
 import 'package:file/file.dart';
-import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
 /// Default cap, in characters, on the instructions every session loads:
@@ -9,7 +8,7 @@ import 'package:yaml/yaml.dart';
 const int kDefaultAlwaysLoadedCap = 15000;
 
 /// Default cap, in characters, on a single first-party `SKILL.md`.
-const int kDefaultSkillCap = 25000;
+const int _kDefaultSkillCap = 25000;
 
 const Set<String> _validTriggers = {
   'always_on',
@@ -81,7 +80,8 @@ final class SizeReport {
 /// `trigger: always_on`; Jetski loads other triggers on demand. Enabled
 /// rules with missing or invalid frontmatter are reported in
 /// [SizeReport.frontmatterErrors]. The total is measured for each
-/// machine in [kMachines], and the largest one is checked against the cap.
+/// machine in [MachineSelector.hostProfiles], and the largest one is checked
+/// against the cap.
 /// First-party skills are `.agents/skills/*/SKILL.md`; vendored skills under
 /// `third_party/` are not checked because this repository does not own them.
 /// Sizes are counted in Unicode code points.
@@ -89,9 +89,16 @@ SizeReport measureAgentDocs(
   FileSystem fs,
   String root, {
   int alwaysLoadedCap = kDefaultAlwaysLoadedCap,
-  int skillCap = kDefaultSkillCap,
+  int skillCap = _kDefaultSkillCap,
 }) {
-  final (machine, alwaysLoaded, total) = _largestAlwaysLoaded(fs, root);
+  final rulesByMachine = _enabledRulesByMachine(fs, root);
+  final metaByPath = _loadRuleFrontmatter(rulesByMachine);
+  final (machine, alwaysLoaded, total) = _largestAlwaysLoaded(
+    fs,
+    root,
+    rulesByMachine,
+    metaByPath,
+  );
   final violations = <SizeViolation>[
     if (total > alwaysLoadedCap)
       SizeViolation(
@@ -99,37 +106,54 @@ SizeReport measureAgentDocs(
         chars: total,
         cap: alwaysLoadedCap,
       ),
-    for (final skill in _skillFiles(fs, root))
-      if (_chars(skill) > skillCap)
-        SizeViolation(
-          label: p.relative(skill.path, from: root),
-          chars: _chars(skill),
-          cap: skillCap,
-        ),
+    ..._skillViolations(fs, root, skillCap),
   ];
   return SizeReport(
     machine: machine,
     alwaysLoadedChars: total,
     alwaysLoadedFiles: [
-      for (final f in alwaysLoaded) p.relative(f.path, from: root),
+      for (final f in alwaysLoaded) fs.path.relative(f.path, from: root),
     ],
     violations: violations,
-    frontmatterErrors: _frontmatterErrors(fs, root),
+    frontmatterErrors: _frontmatterErrors(fs, root, metaByPath),
   );
 }
 
-/// Machine tag sets, matching what `MachineSelector.detect` reports on each
-/// host that `bin/sync_agents.dart` runs on.
-const Map<String, Set<String>> kMachines = {
-  'mac': {'mac', 'macos'},
-  'cloudtop': {'linux', 'cloudtop'},
-};
+Map<String, List<File>> _enabledRulesByMachine(FileSystem fs, String root) {
+  final rulesDir = fs.path.join(root, '.agents', 'rules');
+  return {
+    for (final MapEntry(key: machine, value: tags)
+        in MachineSelector.hostProfiles.entries)
+      machine: SyncConfig.partitionRuleFiles(
+        fs: fs,
+        rulesDirPath: rulesDir,
+        selector: MachineSelector(activeTags: tags),
+      ).enabled,
+  };
+}
 
-(String, List<File>, int) _largestAlwaysLoaded(FileSystem fs, String root) {
+Map<String, Map<Object?, Object?>?> _loadRuleFrontmatter(
+  Map<String, List<File>> rulesByMachine,
+) {
+  final metaByPath = <String, Map<Object?, Object?>?>{};
+  for (final files in rulesByMachine.values) {
+    for (final file in files) {
+      metaByPath.putIfAbsent(file.path, () => _frontmatter(file));
+    }
+  }
+  return metaByPath;
+}
+
+(String, List<File>, int) _largestAlwaysLoaded(
+  FileSystem fs,
+  String root,
+  Map<String, List<File>> rulesByMachine,
+  Map<String, Map<Object?, Object?>?> metaByPath,
+) {
   var best = ('', <File>[], -1);
-  for (final MapEntry(key: machine, value: tags) in kMachines.entries) {
-    final selector = MachineSelector(activeTags: tags);
-    final files = _alwaysLoadedFiles(fs, root, selector);
+  for (final MapEntry(key: machine, value: enabledRules)
+      in rulesByMachine.entries) {
+    final files = _alwaysLoadedFiles(fs, root, enabledRules, metaByPath);
     final total = files.fold<int>(0, (sum, f) => sum + _chars(f));
     if (total > best.$3) best = (machine, files, total);
   }
@@ -140,37 +164,34 @@ const Map<String, Set<String>> kMachines = {
 List<File> _alwaysLoadedFiles(
   FileSystem fs,
   String root,
-  MachineSelector selector,
+  List<File> enabledRules,
+  Map<String, Map<Object?, Object?>?> metaByPath,
 ) {
-  final agents = fs.file(p.join(root, 'AGENTS.md'));
+  final agents = fs.file(fs.path.join(root, 'AGENTS.md'));
   return [
     if (agents.existsSync()) agents,
-    for (final f in _enabledRules(fs, root, selector))
-      if (_frontmatter(f)?['trigger'] == 'always_on') f,
+    for (final f in enabledRules)
+      if (metaByPath[f.path]?['trigger'] == 'always_on') f,
   ];
 }
 
-List<String> _frontmatterErrors(FileSystem fs, String root) {
-  final seen = <String>{};
+List<String> _frontmatterErrors(
+  FileSystem fs,
+  String root,
+  Map<String, Map<Object?, Object?>?> metaByPath,
+) {
   final errors = <String>[];
-  for (final tags in kMachines.values) {
-    for (final f in _enabledRules(
-      fs,
-      root,
-      MachineSelector(activeTags: tags),
-    )) {
-      final rel = p.relative(f.path, from: root);
-      if (!seen.add(rel)) continue;
-      final error = _validateRuleFrontmatter(f);
-      if (error != null) errors.add('$rel: $error');
+  for (final MapEntry(key: path, value: meta) in metaByPath.entries) {
+    final error = _validateRuleFrontmatter(meta);
+    if (error != null) {
+      errors.add('${fs.path.relative(path, from: root)}: $error');
     }
   }
   errors.sort();
   return errors;
 }
 
-String? _validateRuleFrontmatter(File rule) {
-  final meta = _frontmatter(rule);
+String? _validateRuleFrontmatter(Map<Object?, Object?>? meta) {
   if (meta == null) return 'missing YAML frontmatter with `trigger:`';
   final trigger = meta['trigger'];
   if (trigger is! String || !_validTriggers.contains(trigger)) {
@@ -207,36 +228,30 @@ Map<Object?, Object?>? _frontmatter(File rule) {
   }
 }
 
-/// Mirrors `AgentSyncer.syncRules`: every `.md` rule when there is no
-/// `rules_config.json`, otherwise only the names it enables for [selector].
-List<File> _enabledRules(FileSystem fs, String root, MachineSelector selector) {
-  final rulesDir = fs.directory(p.join(root, '.agents', 'rules'));
-  if (!rulesDir.existsSync()) return const [];
-  final config = SyncConfig.tryLoad(
-    configFile: fs.file(p.join(rulesDir.path, 'rules_config.json')),
-    listKey: 'rules',
-    selector: selector,
-  );
-  bool enabled(String name) =>
-      config == null ||
-      (config.enabledNames.contains(name) &&
-          !config.disabledNames.contains(name));
-  return rulesDir
-      .listSync()
-      .whereType<File>()
-      .where((f) => p.extension(f.path) == '.md')
-      .where((f) => enabled(p.basename(f.path)))
-      .toList()
-    ..sort((a, b) => a.path.compareTo(b.path));
+List<SizeViolation> _skillViolations(FileSystem fs, String root, int skillCap) {
+  final violations = <SizeViolation>[];
+  for (final skill in _skillFiles(fs, root)) {
+    final chars = _chars(skill);
+    if (chars > skillCap) {
+      violations.add(
+        SizeViolation(
+          label: fs.path.relative(skill.path, from: root),
+          chars: chars,
+          cap: skillCap,
+        ),
+      );
+    }
+  }
+  return violations;
 }
 
 List<File> _skillFiles(FileSystem fs, String root) {
-  final skillsDir = fs.directory(p.join(root, '.agents', 'skills'));
+  final skillsDir = fs.directory(fs.path.join(root, '.agents', 'skills'));
   if (!skillsDir.existsSync()) return const [];
   final skills =
       [
           for (final dir in skillsDir.listSync().whereType<Directory>())
-            fs.file(p.join(dir.path, 'SKILL.md')),
+            fs.file(fs.path.join(dir.path, 'SKILL.md')),
         ].where((f) => f.existsSync()).toList()
         ..sort((a, b) => a.path.compareTo(b.path));
   return skills;

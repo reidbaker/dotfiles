@@ -197,4 +197,29 @@ void main() {
       '.agents/rules/non-string.md',
     ]);
   });
+
+  test('uses the injected FileSystem path style consistently', () {
+    final winFs = MemoryFileSystem(style: FileSystemStyle.windows);
+    const winRoot = r'C:\repo';
+    winFs.file(r'C:\repo\AGENTS.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('12345');
+    winFs.file(r'C:\repo\.agents\rules\a.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(alwaysOn);
+    winFs.file(r'C:\repo\.agents\skills\s\SKILL.md')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('1234567890');
+
+    final report = measureAgentDocs(
+      winFs,
+      winRoot,
+      alwaysLoadedCap: 100,
+      skillCap: 5,
+    );
+
+    expect(report.alwaysLoadedFiles, ['AGENTS.md', r'.agents\rules\a.md']);
+    expect(report.violations.single.label, r'.agents\skills\s\SKILL.md');
+    expect(report.violations.single.chars, 10);
+  });
 }
