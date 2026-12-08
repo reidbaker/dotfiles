@@ -813,7 +813,7 @@ void main() {
       "name": "skill-b",
       "path": "~/repos/shared/skills/skill-b",
       "git_url": "https://github.com/example/shared.git",
-      "clone_dir": "~/repos/shared"
+      "clone_dir": "~/repos/shared/"
     }
   ]
 }
@@ -1067,6 +1067,134 @@ void main() {
       ).syncAll();
 
       expect(cloneAttempts, equals(1));
+    });
+
+    test('skips cloning when external skill name is shadowed by seenNames', () {
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "custom-skill",
+      "path": "~/repos/shadow/skills/custom-skill",
+      "git_url": "https://github.com/example/shadow.git",
+      "clone_dir": "~/repos/shadow"
+    }
+  ]
+}
+''');
+
+      var cloneAttempts = 0;
+      final result = createSyncer(
+        gitCloner: (url, targetDir) {
+          cloneAttempts++;
+          return ProcessResult(0, 0, '', '');
+        },
+      ).syncAll();
+
+      expect(cloneAttempts, equals(0));
+      expect(
+        result.customSkillActions.any(
+          (a) =>
+              a.name == 'custom-skill' &&
+              a.type == SyncActionType.skipped &&
+              a.message == 'Duplicate skill name',
+        ),
+        isTrue,
+      );
+      expectSymlink(
+        userSkillLink('custom-skill'),
+        '$dotfilesDir/.agents/skills/custom-skill',
+      );
+    });
+
+    test('warns once and skips clone or dry-run when non-directory occupies clone_dir', () {
+      fs.directory('$homeDir/repos').createSync(recursive: true);
+      fs.file('$homeDir/repos/blocking-file').writeAsStringSync('not a dir');
+      fs
+          .link('$homeDir/repos/dangling-link')
+          .createSync('$homeDir/repos/missing-target');
+
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "file-skill-a",
+      "path": "~/repos/blocking-file/skills/a",
+      "git_url": "https://github.com/example/a.git",
+      "clone_dir": "~/repos/blocking-file"
+    },
+    {
+      "name": "file-skill-b",
+      "path": "~/repos/blocking-file/skills/b",
+      "git_url": "https://github.com/example/a.git",
+      "clone_dir": "~/repos/blocking-file/"
+    },
+    {
+      "name": "dangling-skill",
+      "path": "~/repos/dangling-link/skills/c",
+      "git_url": "https://github.com/example/c.git",
+      "clone_dir": "~/repos/dangling-link"
+    }
+  ]
+}
+''');
+
+      var liveClones = 0;
+      final liveLogs = <String>[];
+      createSyncer(
+        logger: liveLogs.add,
+        gitCloner: (url, targetDir) {
+          liveClones++;
+          return ProcessResult(0, 0, '', '');
+        },
+      ).syncAll();
+
+      expect(liveClones, equals(0));
+      expect(
+        liveLogs
+            .where((line) => line.contains('(non-directory exists)'))
+            .toList(),
+        hasLength(2),
+      );
+      expect(
+        liveLogs,
+        contains(
+          '  [WARN] file-skill-a -> cannot clone into '
+          '$homeDir/repos/blocking-file (non-directory exists)',
+        ),
+      );
+      expect(
+        liveLogs,
+        contains(
+          '  [WARN] dangling-skill -> cannot clone into '
+          '$homeDir/repos/dangling-link (non-directory exists)',
+        ),
+      );
+
+      var dryRunClones = 0;
+      final dryLogs = <String>[];
+      createSyncer(
+        dryRun: true,
+        logger: dryLogs.add,
+        gitCloner: (url, targetDir) {
+          dryRunClones++;
+          return ProcessResult(0, 0, '', '');
+        },
+      ).syncAll();
+
+      expect(dryRunClones, equals(0));
+      expect(
+        dryLogs.where((line) => line.contains('[DRY-RUN] Would clone')),
+        isEmpty,
+      );
+      expect(
+        dryLogs
+            .where((line) => line.contains('(non-directory exists)'))
+            .toList(),
+        hasLength(2),
+      );
     });
   });
 }

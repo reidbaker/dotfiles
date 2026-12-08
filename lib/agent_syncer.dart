@@ -305,6 +305,14 @@ class AgentSyncer {
     if (!attemptedCloneDirs.add(expandedCloneDir)) {
       return;
     }
+    if (fs.typeSync(expandedCloneDir, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      _log(
+        '  [WARN] $skillName -> cannot clone into $expandedCloneDir '
+        '(non-directory exists)',
+      );
+      return;
+    }
     if (dryRun) {
       _log('  [DRY-RUN] Would clone $gitUrl -> $expandedCloneDir');
       return;
