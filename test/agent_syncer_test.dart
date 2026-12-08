@@ -1,3 +1,5 @@
+import 'dart:io' show Platform, Process;
+
 import 'package:dotfiles/agent_syncer.dart';
 import 'package:dotfiles/machine_selector.dart';
 import 'package:dotfiles/sync_action.dart';
@@ -374,6 +376,192 @@ void main() {
         fs.link('$homeDir/.gemini/config/rules/other.md').existsSync(),
         isTrue,
       );
+    });
+
+    test(
+      'backs up an existing regular rule file to .bak before symlinking',
+      () {
+        fs.directory('$dotfilesDir/.agents/rules').createSync(recursive: true);
+        fs
+            .file('$dotfilesDir/.agents/rules/custom-rule.md')
+            .writeAsStringSync('# new rule');
+        fs
+            .directory('$homeDir/.gemini/config/rules')
+            .createSync(recursive: true);
+        fs
+            .file('$homeDir/.gemini/config/rules/custom-rule.md')
+            .writeAsStringSync('# local rule');
+
+        final logs = <String>[];
+        final actions = createSyncer(logger: logs.add).syncRules();
+
+        expect(actions.single.type, equals(SyncActionType.backedUpAndLinked));
+        expect(
+          fs
+              .file('$homeDir/.gemini/config/rules/custom-rule.md.bak')
+              .readAsStringSync(),
+          equals('# local rule'),
+        );
+        expectSymlink(
+          fs.link('$homeDir/.gemini/config/rules/custom-rule.md'),
+          '$dotfilesDir/.agents/rules/custom-rule.md',
+        );
+        expect(logs, contains(contains('[BACKUP]')));
+      },
+    );
+
+    test('dry-run reports rule file backup without modifying disk', () {
+      fs.directory('$dotfilesDir/.agents/rules').createSync(recursive: true);
+      fs
+          .file('$dotfilesDir/.agents/rules/custom-rule.md')
+          .writeAsStringSync('# new rule');
+      fs.directory('$homeDir/.gemini/config/rules').createSync(recursive: true);
+      fs
+          .file('$homeDir/.gemini/config/rules/custom-rule.md')
+          .writeAsStringSync('# local rule');
+
+      final logs = <String>[];
+      final actions = createSyncer(dryRun: true, logger: logs.add).syncRules();
+
+      expect(actions.single.type, equals(SyncActionType.backedUpAndLinked));
+      expect(
+        fs.typeSync(
+          '$homeDir/.gemini/config/rules/custom-rule.md',
+          followLinks: false,
+        ),
+        equals(FileSystemEntityType.file),
+      );
+      expect(
+        fs
+            .file('$homeDir/.gemini/config/rules/custom-rule.md')
+            .readAsStringSync(),
+        equals('# local rule'),
+      );
+      expect(
+        fs
+            .file('$homeDir/.gemini/config/rules/custom-rule.md.bak')
+            .existsSync(),
+        isFalse,
+      );
+      expect(logs, contains(contains('[BACKUP]')));
+    });
+
+    test(
+      'backs up an existing conflicting regular file at a skill target to .bak',
+      () {
+        fs.directory('$homeDir/.agents/skills').createSync(recursive: true);
+        fs
+            .file('$homeDir/.agents/skills/custom-skill')
+            .writeAsStringSync('stray file');
+
+        final result = createSyncer().syncAll();
+        final action = result.customSkillActions.firstWhere(
+          (a) => a.targetPath == '$homeDir/.agents/skills/custom-skill',
+        );
+
+        expect(action.type, equals(SyncActionType.backedUpAndLinked));
+        expect(
+          fs
+              .file('$homeDir/.agents/skills/custom-skill.bak')
+              .readAsStringSync(),
+          equals('stray file'),
+        );
+        expectSymlink(
+          userSkillLink('custom-skill'),
+          '$dotfilesDir/.agents/skills/custom-skill',
+        );
+      },
+    );
+
+    test(
+      'backs up an existing conflicting directory at a rule target to .bak',
+      () {
+        fs.directory('$dotfilesDir/.agents/rules').createSync(recursive: true);
+        fs
+            .file('$dotfilesDir/.agents/rules/custom-rule.md')
+            .writeAsStringSync('# new rule');
+        fs
+            .directory('$homeDir/.gemini/config/rules/custom-rule.md')
+            .createSync(recursive: true);
+        fs
+            .file('$homeDir/.gemini/config/rules/custom-rule.md/nested.txt')
+            .writeAsStringSync('keep me');
+
+        final actions = createSyncer().syncRules();
+
+        expect(actions.single.type, equals(SyncActionType.backedUpAndLinked));
+        expect(
+          fs
+              .file(
+                '$homeDir/.gemini/config/rules/custom-rule.md.bak/nested.txt',
+              )
+              .readAsStringSync(),
+          equals('keep me'),
+        );
+        expectSymlink(
+          fs.link('$homeDir/.gemini/config/rules/custom-rule.md'),
+          '$dotfilesDir/.agents/rules/custom-rule.md',
+        );
+      },
+    );
+
+    test('picks .bak.1 without overwriting an existing .bak file or throwing on a .bak dir', () {
+      fs.directory('$dotfilesDir/.agents/rules').createSync(recursive: true);
+      fs.file('$dotfilesDir/.agents/rules/a.md').writeAsStringSync('# new a');
+      fs.file('$dotfilesDir/.agents/rules/b.md').writeAsStringSync('# new b');
+      final rulesTarget = '$homeDir/.gemini/config/rules';
+      fs.directory(rulesTarget).createSync(recursive: true);
+      // Existing .bak file collision for a.md:
+      fs.file('$rulesTarget/a.md').writeAsStringSync('# local a');
+      fs.file('$rulesTarget/a.md.bak').writeAsStringSync('# older backup a');
+      // Existing .bak directory collision for b.md:
+      fs.file('$rulesTarget/b.md').writeAsStringSync('# local b');
+      fs.directory('$rulesTarget/b.md.bak').createSync(recursive: true);
+
+      final dryActions = createSyncer(dryRun: true).syncRules();
+      expect(
+        dryActions.map((a) => a.message),
+        everyElement(endsWith('.bak.1')),
+      );
+      expect(fs.file('$rulesTarget/a.md.bak.1').existsSync(), isFalse);
+      expect(fs.file('$rulesTarget/b.md.bak.1').existsSync(), isFalse);
+
+      final actions = createSyncer().syncRules();
+      expect(
+        actions.map((a) => a.type),
+        everyElement(equals(SyncActionType.backedUpAndLinked)),
+      );
+      expect(
+        fs.file('$rulesTarget/a.md.bak').readAsStringSync(),
+        equals('# older backup a'),
+      );
+      expect(
+        fs.file('$rulesTarget/a.md.bak.1').readAsStringSync(),
+        equals('# local a'),
+      );
+      expect(fs.directory('$rulesTarget/b.md.bak').existsSync(), isTrue);
+      expect(
+        fs.file('$rulesTarget/b.md.bak.1').readAsStringSync(),
+        equals('# local b'),
+      );
+    });
+  });
+
+  group('sync_agents CLI', () {
+    test('exits 64 on invalid flags and 0 on --help', () async {
+      final bad = await Process.run(Platform.resolvedExecutable, [
+        'bin/sync_agents.dart',
+        '--unknown-flag',
+      ]);
+      expect(bad.exitCode, equals(64));
+      expect(bad.stderr, contains('Error parsing arguments'));
+
+      final help = await Process.run(Platform.resolvedExecutable, [
+        'bin/sync_agents.dart',
+        '--help',
+      ]);
+      expect(help.exitCode, equals(0));
+      expect(help.stdout, contains('Usage: dart run bin/sync_agents.dart'));
     });
   });
 

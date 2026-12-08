@@ -50,23 +50,28 @@ void main(List<String> arguments) {
   final ArgResults results;
   try {
     results = parser.parse(arguments);
-  } catch (e) {
+  } on FormatException catch (e) {
     stderr.writeln('Error parsing arguments: $e\n');
     stderr.writeln(parser.usage);
-    exit(1);
+    exitCode = 64;
+    return;
   }
 
   if (results['help'] as bool) {
-    print('Sync agent skills, rules, and personas into ~/.agents and ~/.gemini\n');
-    print('Usage: dart run bin/sync_agents.dart [options]\n');
-    print(parser.usage);
-    exit(0);
+    stdout
+      ..writeln(
+        'Sync agent skills, rules, and personas into ~/.agents and ~/.gemini\n',
+      )
+      ..writeln('Usage: dart run bin/sync_agents.dart [options]\n')
+      ..writeln(parser.usage);
+    return;
   }
 
   final homeDir = results['home-dir'] as String?;
   if (homeDir == null || homeDir.isEmpty) {
     stderr.writeln('Error: Could not determine HOME directory.');
-    exit(1);
+    exitCode = 1;
+    return;
   }
 
   final dotfilesDir = _resolveDotfilesDir(results['dotfiles-dir'] as String?);
@@ -80,14 +85,14 @@ void main(List<String> arguments) {
     dotfilesDir: dotfilesDir,
     homeDir: homeDir,
     dryRun: results['dry-run'] as bool,
-    logger: (results['quiet'] as bool) ? null : print,
+    logger: (results['quiet'] as bool) ? null : stdout.writeln,
     machineSelector: selector,
     externalSkillRoots: results['external-root'] as List<String>,
   );
 
   final result = syncer.syncAll();
   if (!(results['quiet'] as bool)) {
-    print('\nSummary: ${result.totalLinked} link(s) created/updated.');
+    stdout.writeln('\nSummary: ${result.totalLinked} link(s) created/updated.');
   }
 }
 
