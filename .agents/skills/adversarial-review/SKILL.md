@@ -270,6 +270,42 @@ subagents return findings:
 - **Synthesize verified survivors** - present only the findings that survive the
   gate, along with the disproved hypotheses in "Checked and found clean".
 
+## Optional pass: cold-start comprehension trace
+
+**When to run.** Use a cold-start comprehension trace on large refactors or new
+multi-file subsystems (for example, 5+ changed source files or newly extracted
+module boundaries). Skip the pass on small, localized, or single-file PRs where
+reading the diff directly is cheaper. Diff-anchored reviews inspect changed
+hunks and inherit conversation context; a cold-start reader traces end-to-end
+questions from entry points to leaves, catching inverted doc comments on
+untouched lines, hidden side effects behind read-style names, and omitted steps
+in authoring guides.
+
+**How to run.** After step 0 (the trust gate), spawn one fresh, isolated
+read-only subagent pointing only at the repository checkout at `HEAD`. Omit PR
+descriptions, design docs, ADRs, and shared swarm board history. Ask 2-4
+concrete end-to-end debugging or extension questions spanning the refactored
+paths, requiring `path:line` citations for every claim - for example, tracing an
+error or collision path with callback order, resolving configuration precedence
+and disk-write conditions, enumerating every CLI exit code, or listing every
+file required to add one new plugin or rule. End the prompt by asking for a
+short "Navigation Friction" section listing 2-4 specific moments where:
+
+1. a symbol lived somewhere unexpected or required multi-file hops,
+2. a name, wrapper, or doc comment contradicted actual control flow, or
+3. an authoring guide omitted a required repository check.
+
+**How to judge the result.** Evaluate the subagent's report on three signals:
+
+1. **Edge-case accuracy** - did the isolated reader catch subtle contracts
+   without misreading control flow?
+2. **Hop and re-read discipline** - inspect the reader's transcript. High
+   repeat-read counts or loops between thin wrappers indicate confusing
+   indirection rather than clean module boundaries.
+3. **Actionable friction** - verify every "Navigation Friction" item against the
+   tree with the same falsification pass as any other finding before reporting
+   or fixing the issue.
+
 ## Receiving findings
 
 When findings come back from a reviewer, whether human or agent:
