@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import '../github_cli.dart' show ghGraphql;
+import '../github_names.dart' show isPrNumber, isRepoName;
 import '../process_runner.dart';
 import 'models/pr_item.dart';
 import 'models/triage_config.dart';
@@ -15,13 +16,22 @@ class PrSpec {
 
   /// Parses `owner/name#123` or `https://github.com/owner/name/pull/123`.
   factory PrSpec.parse(String raw) {
-    final match = _pattern.firstMatch(raw.trim());
-    if (match == null) {
+    final spec = _tryParse(raw.trim());
+    if (spec == null) {
       throw FormatException(
         'Expected owner/name#number or a GitHub PR URL, got "$raw".',
       );
     }
-    return PrSpec(match.group(1)!, int.parse(match.group(2)!));
+    return spec;
+  }
+
+  static PrSpec? _tryParse(String trimmed) {
+    final match = _pattern.firstMatch(trimmed);
+    if (match == null) return null;
+    final repo = match.group(1)!;
+    final number = match.group(2)!;
+    if (!isRepoName(repo) || !isPrNumber(number)) return null;
+    return PrSpec(repo, int.parse(number));
   }
 
   final String repo;

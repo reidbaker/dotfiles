@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dotfiles/src/github_names.dart';
 import 'package:test/test.dart';
 
@@ -34,6 +36,39 @@ void main() {
       expect(loginOf({'login': null}), 'ghost');
       expect(loginOf(null), 'ghost');
       expect(loginOf('not-a-map'), 'ghost');
+    });
+  });
+
+  group('CLI GitHub input validation', () {
+    test(
+      'trust_check exits 64 on invalid --repo or non-positive --pr',
+      () async {
+        for (final args in [
+          ['--repo', '/', '--pr', '1'],
+          ['--repo', 'a/b/c', '--pr', '1'],
+          ['--repo', 'flutter/flutter', '--pr', '0'],
+          ['--repo', 'flutter/flutter', '--pr', '-1'],
+        ]) {
+          final res = await Process.run(Platform.resolvedExecutable, [
+            'run',
+            'bin/trust_check.dart',
+            ...args,
+          ]);
+          expect(res.exitCode, 64, reason: '$args -> ${res.stderr}');
+        }
+      },
+    );
+
+    test('repo_health exits 64 on invalid --repo', () async {
+      final res = await Process.run(Platform.resolvedExecutable, [
+        'run',
+        'bin/repo_health.dart',
+        '-r',
+        'a/b/c',
+        '-c',
+        '.',
+      ]);
+      expect(res.exitCode, 64, reason: '${res.stderr}');
     });
   });
 }

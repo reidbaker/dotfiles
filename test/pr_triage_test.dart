@@ -2071,6 +2071,8 @@ agent_accounts: []
     test('rejects bare numbers or malformed strings', () {
       expect(() => PrSpec.parse('193693'), throwsFormatException);
       expect(() => PrSpec.parse('flutter#193693'), throwsFormatException);
+      expect(() => PrSpec.parse('o/..#1'), throwsFormatException);
+      expect(() => PrSpec.parse('o/r#0'), throwsFormatException);
     });
   });
 

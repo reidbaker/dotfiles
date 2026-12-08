@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:dotfiles/src/github_names.dart' show isRepoName;
 import 'package:dotfiles/src/repo_health/repo_health_collector.dart';
 
 const _exitUsage = 64;
@@ -50,7 +51,7 @@ Future<void> main(List<String> args) async {
   final days = int.tryParse(opts.option('days')!);
   final limit = int.tryParse(opts.option('limit')!);
   if (repo == null ||
-      !repo.contains('/') ||
+      !isRepoName(repo) ||
       clone == null ||
       days == null ||
       days <= 0 ||
