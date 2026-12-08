@@ -1,6 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 
-import 'github_fetcher.dart';
+import '../github_cli.dart'
+    show flattenSlurpedPages, ghGraphql, ghJson, nextPageCursor;
+import '../github_names.dart' show isBotAccount, loginOf;
+import '../process_runner.dart';
+import 'github_fetcher.dart' show PrSpec;
 
 /// A commit that an `adversarial-review` pass covered, as logged in the
 /// review log.
@@ -329,10 +334,9 @@ String _listSome(List<String> items, {int max = 5}) {
 
 /// Fetches pull request data for `--ready` with the `gh` CLI.
 class ReadyChecker {
-  ReadyChecker({CommandRunner? runner})
-    : _runner = runner ?? defaultCommandRunner;
+  ReadyChecker({ProcessRunner? runner}) : _runner = runner ?? Process.run;
 
-  final CommandRunner _runner;
+  final ProcessRunner _runner;
 
   /// Fetches [spec] and judges it. A fetch failure is a not-ready verdict.
   Future<ReadyVerdict> check(
@@ -377,11 +381,16 @@ class ReadyChecker {
 
   Future<Object?> _threadPage(PrSpec spec, String? cursor) {
     final [owner, name] = spec.repo.split('/');
-    return ghJson(_runner, [
-      'api', 'graphql', '-f', 'query=$_threadsQuery', //
-      '-F', 'owner=$owner', '-F', 'name=$name', '-F', 'number=${spec.number}',
-      if (cursor != null) ...['-F', 'cursor=$cursor'],
-    ]);
+    return ghGraphql(
+      _runner,
+      _threadsQuery,
+      variables: {
+        'owner': owner,
+        'name': name,
+        'number': spec.number,
+        'cursor': ?cursor,
+      },
+    );
   }
 
   static const String _threadsQuery = r'''
@@ -410,12 +419,11 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
 /// Parses `gh api repos/<o>/<r>/pulls/<n>/commits --paginate --slurp`
 /// output, which wraps each page in an outer array.
 List<PrCommit> parseCommitPages(Object? pages) => [
-  for (final page in pages as List)
-    for (final row in page as List)
-      PrCommit(
-        sha: row['sha'] as String,
-        parents: [for (final p in row['parents'] as List) p['sha'] as String],
-      ),
+  for (final row in flattenSlurpedPages(pages))
+    PrCommit(
+      sha: row['sha'] as String,
+      parents: [for (final p in row['parents'] as List) p['sha'] as String],
+    ),
 ];
 
 /// One page of the review-thread GraphQL query.
@@ -435,7 +443,6 @@ ThreadPage parseThreadPage(Object? data) {
   final pr = (data as Map)['data']?['repository']?['pullRequest'];
   if (pr is! Map) throw const FormatException('missing pullRequest');
   final conn = pr['reviewThreads'] as Map;
-  final info = conn['pageInfo'] as Map?;
   return (
     author: pr['author']?['login'] as String?,
     headSha: pr['headRefOid'] as String?,
@@ -445,9 +452,7 @@ ThreadPage parseThreadPage(Object? data) {
         _parseReview(r as Map),
     ],
     threads: [for (final t in conn['nodes'] as List) _parseThread(t as Map)],
-    nextCursor: info?['hasNextPage'] == true
-        ? info!['endCursor'] as String?
-        : null,
+    nextCursor: nextPageCursor(conn['pageInfo']),
   );
 }
 

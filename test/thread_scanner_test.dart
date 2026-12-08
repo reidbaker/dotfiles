@@ -340,6 +340,29 @@ void main() {
     expect(gh.calls.where((c) => c.contains('cursor=m2')), isEmpty);
   });
 
+  test('surfaces GraphQL errors when listing merged PRs', () async {
+    final gh = FakeGh(
+      mergedPages: {
+        '': jsonEncode({
+          'errors': [
+            {'message': 'API rate limit exceeded'},
+          ],
+          'data': {
+            'repository': {
+              'pullRequests': {
+                'pageInfo': {'hasNextPage': false},
+                'nodes': <Object>[],
+              },
+            },
+          },
+        }),
+      },
+    );
+    final result = await scan(gh);
+    expect(result.prs, isEmpty);
+    expect(result.failures.single, contains('API rate limit exceeded'));
+  });
+
   test('excludes a thread whose last comment is from the agent', () async {
     final gh = FakeGh(
       open: [prRef(1)],

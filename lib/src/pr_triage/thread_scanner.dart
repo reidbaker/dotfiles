@@ -1,4 +1,10 @@
-import 'github_fetcher.dart';
+import 'dart:io';
+
+import '../github_cli.dart'
+    show flattenSlurpedPages, ghGraphql, ghJson, nextPageCursor;
+import '../github_names.dart' show isBotAccount, loginOf;
+import '../process_runner.dart';
+import 'github_fetcher.dart' show PrSpec;
 
 /// Kind of reviewer feedback reported by [ThreadScanner].
 enum FeedbackKind {
@@ -161,11 +167,11 @@ class ThreadScanOptions {
 /// Lists reviewer feedback that has not been answered by the agent, across
 /// every open PR in a repository and every PR merged within a window.
 class ThreadScanner {
-  ThreadScanner({CommandRunner? runner, DateTime Function()? clock})
-    : _runner = runner ?? defaultCommandRunner,
+  ThreadScanner({ProcessRunner? runner, DateTime Function()? clock})
+    : _runner = runner ?? Process.run,
       _clock = clock ?? DateTime.now;
 
-  final CommandRunner _runner;
+  final ProcessRunner _runner;
   final DateTime Function() _clock;
 
   static const int _maxBody = 300;
@@ -234,7 +240,7 @@ class ThreadScanner {
     final fields = authorSet.isEmpty
         ? 'number,title,url,mergedAt'
         : 'number,title,url,mergedAt,author';
-    final open = await _ghJson([
+    final open = await ghJson(_runner, [
       'pr', 'list', '-R', options.repo, '--state', 'open', //
       '--limit', '1000', '--json', fields,
     ]);
@@ -273,7 +279,7 @@ class ThreadScanner {
     List<String> failures,
   ) async {
     try {
-      final raw = await _ghJson([
+      final raw = await ghJson(_runner, [
         'pr',
         'view',
         '$number',
@@ -305,12 +311,12 @@ class ThreadScanner {
     String? cursor;
     var more = true;
     while (more) {
-      final data = await _ghJson([
-        'api', 'graphql', '-f', 'query=$_mergedQuery', //
-        '-F', 'owner=$owner', '-F', 'name=$name',
-        if (cursor != null) ...['-F', 'cursor=$cursor'],
-      ]);
-      final conn = (data as Map)['data']?['repository']?['pullRequests'];
+      final data = await ghGraphql(
+        _runner,
+        _mergedQuery,
+        variables: {'owner': owner, 'name': name, 'cursor': ?cursor},
+      );
+      final conn = data['data']?['repository']?['pullRequests'];
       if (conn is! Map) {
         throw const FormatException('missing pullRequests in response');
       }
@@ -321,12 +327,11 @@ class ThreadScanner {
           refs.add(ref);
         }
       }
-      final info = conn['pageInfo'] as Map;
+      cursor = nextPageCursor(conn['pageInfo']);
       more =
-          info['hasNextPage'] == true &&
+          cursor != null &&
           nodes.isNotEmpty &&
           !DateTime.parse(nodes.last['updatedAt'] as String).isBefore(cutoff);
-      cursor = info['endCursor'] as String?;
     }
     return refs;
   }
@@ -392,7 +397,7 @@ query($owner: String!, $name: String!, $cursor: String) {
     final comments = (t['comments']?['nodes'] as List?) ?? const [];
     if (comments.isEmpty) return null;
     final last = comments.last as Map<String, dynamic>;
-    final author = _login(last['author']);
+    final author = loginOf(last['author']);
     final body = last['body'] as String? ?? '';
     String? reason;
     if (o.ignoreAuthors.contains(author)) return null;
@@ -451,7 +456,7 @@ query($owner: String!, $name: String!, $cursor: String) {
 
   Future<_LinkStatus> _lookup(String key, String label) async {
     final [repo, number] = key.split('#');
-    final data = await _ghJson(['api', 'repos/$repo/issues/$number']);
+    final data = await ghJson(_runner, ['api', 'repos/$repo/issues/$number']);
     if (data is! Map) throw FormatException('bad response for $key');
     final closed = data['state'] == 'closed';
     if (data['pull_request'] case final Map pr) {
@@ -470,25 +475,23 @@ query($owner: String!, $name: String!, $cursor: String) {
     String? cursor,
   ) async {
     final [owner, name] = repo.split('/');
-    final data = await _ghJson([
-      'api', 'graphql', '-f', 'query=$_threadsQuery', //
-      '-F', 'owner=$owner', '-F', 'name=$name', '-F', 'number=$number',
-      if (cursor != null) ...['-F', 'cursor=$cursor'],
-    ]);
-    if (data case {'errors': final List errors} when errors.isNotEmpty) {
-      throw FormatException('GraphQL errors: $errors');
-    }
-    final conn =
-        (data as Map)['data']?['repository']?['pullRequest']?['reviewThreads'];
+    final data = await ghGraphql(
+      _runner,
+      _threadsQuery,
+      variables: {
+        'owner': owner,
+        'name': name,
+        'number': number,
+        'cursor': ?cursor,
+      },
+    );
+    final conn = data['data']?['repository']?['pullRequest']?['reviewThreads'];
     if (conn is! Map) {
       throw const FormatException('missing reviewThreads in response');
     }
-    final info = conn['pageInfo'] as Map?;
     return (
       nodes: conn['nodes'] as List,
-      nextCursor: info?['hasNextPage'] == true
-          ? info!['endCursor'] as String?
-          : null,
+      nextCursor: nextPageCursor(conn['pageInfo']),
     );
   }
 
@@ -502,7 +505,7 @@ query($owner: String!, $name: String!, $cursor: String) {
           FeedbackItem(
             kind: FeedbackKind.review,
             id: r['id'] as int,
-            author: _login(r['user']),
+            author: loginOf(r['user']),
             createdAt: DateTime.parse(r['submitted_at'] as String),
             body: _short(r['body'] as String),
             url: r['html_url'] as String? ?? '',
@@ -521,7 +524,7 @@ query($owner: String!, $name: String!, $cursor: String) {
           FeedbackItem(
             kind: FeedbackKind.comment,
             id: c['id'] as int,
-            author: _login(c['user']),
+            author: loginOf(c['user']),
             createdAt: DateTime.parse(c['created_at'] as String),
             body: _short(c['body'] as String? ?? ''),
             url: c['html_url'] as String? ?? '',
@@ -531,23 +534,16 @@ query($owner: String!, $name: String!, $cursor: String) {
 
   bool _isHuman(Object? user, ThreadScanOptions o) {
     if (user is! Map) return false;
-    final login = _login(user);
+    final login = loginOf(user);
     return !isBotAccount(login, user['type'] as String?) && !_hidden(login, o);
   }
 
   /// Reads every page of a REST list endpoint. `--slurp` wraps the pages in
   /// an outer array, so the result is flattened here.
-  Future<List<Map<String, dynamic>>> _restPages(String endpoint) async {
-    final pages = await _ghJson(['api', endpoint, '--paginate', '--slurp']);
-    return [
-      for (final page in pages as List)
-        for (final row in page as List) row as Map<String, dynamic>,
-    ];
-  }
-
-  Future<Object?> _ghJson(List<String> args) => ghJson(_runner, args);
-
-  static String _login(Object? user) => loginOf(user);
+  Future<List<Map<String, dynamic>>> _restPages(String endpoint) async =>
+      flattenSlurpedPages(
+        await ghJson(_runner, ['api', endpoint, '--paginate', '--slurp']),
+      );
 
   static String _short(String body) {
     final flat = body.replaceAll(RegExp(r'\s+'), ' ').trim();

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dotfiles/src/pr_triage/github_fetcher.dart' show CommandRunner;
+import 'package:dotfiles/src/process_runner.dart';
 import 'package:dotfiles/src/repo_health/repo_health_collector.dart';
 import 'package:dotfiles/src/repo_health/repo_health_stats.dart';
 import 'package:test/test.dart';
@@ -249,7 +249,7 @@ void _collectorTests() {
 
     tearDown(() => clone.deleteSync(recursive: true));
 
-    CommandRunner fakeWith({int listSize = 1}) =>
+    ProcessRunner fakeWith({int listSize = 1}) =>
         _fakeRunner(calls, listSize: listSize);
 
     test('collects every section with read-only calls', () async {
@@ -489,7 +489,7 @@ String _ghOut(List<String> args, {required int listSize}) {
   return '[]';
 }
 
-CommandRunner _fakeRunner(List<List<String>> calls, {required int listSize}) =>
+ProcessRunner _fakeRunner(List<List<String>> calls, {required int listSize}) =>
     (exe, args) async {
       calls.add([exe, ...args]);
       final (code, out) = exe == 'git'
@@ -505,7 +505,7 @@ void _expectReadOnlyGh(List<List<String>> gh) {
   }
 }
 
-CommandRunner _sliceDedupRunner(List<String> sliceCalls) => (exe, args) async {
+ProcessRunner _sliceDedupRunner(List<String> sliceCalls) => (exe, args) async {
   if (exe == 'git') {
     final (code, out) = _gitResult(args);
     return ProcessResult(0, code, out, '');

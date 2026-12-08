@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:file/file.dart';
 
-import 'github_fetcher.dart';
+import '../github_cli.dart' show ghGraphql, nextPageCursor;
+import '../process_runner.dart';
 
 /// Paginated org membership query. `membersWithRole` requires `read:org`.
 const String _membersQuery = r'''
@@ -29,14 +31,14 @@ query($org: String!, $cursor: String) {
 class TeamResolver {
   TeamResolver({
     required this.fs,
-    CommandRunner? runner,
+    ProcessRunner? runner,
     this.cacheTtl = const Duration(hours: 24),
     DateTime Function()? clock,
-  }) : _runner = runner ?? defaultCommandRunner,
+  }) : _runner = runner ?? Process.run,
        _clock = clock ?? DateTime.now;
 
   final FileSystem fs;
-  final CommandRunner _runner;
+  final ProcessRunner _runner;
   final Duration cacheTtl;
   final DateTime Function() _clock;
 
@@ -75,7 +77,7 @@ class TeamResolver {
 
       members.addAll(_loginsOf(connection['nodes']));
 
-      cursor = _nextCursor(connection['pageInfo']);
+      cursor = nextPageCursor(connection['pageInfo']);
       if (cursor == null) break;
     }
     return members;
@@ -90,20 +92,12 @@ class TeamResolver {
     String org,
     String? cursor,
   ) async {
-    final args = <String>[
-      'api',
-      'graphql',
-      '-f',
-      'query=$_membersQuery',
-      '-F',
-      'org=$org',
-      if (cursor != null) ...['-F', 'cursor=$cursor'],
-    ];
-
     try {
-      final res = await _runner('gh', args);
-      if (res.exitCode != 0) return null;
-      final data = jsonDecode(res.stdout.toString()) as Map<String, dynamic>;
+      final data = await ghGraphql(
+        _runner,
+        _membersQuery,
+        variables: {'org': org, 'cursor': ?cursor},
+      );
       final connection = data['data']?['organization']?['membersWithRole'];
       return connection is Map ? connection : null;
     } catch (_) {
@@ -120,13 +114,6 @@ class TeamResolver {
               case final String login when login.isNotEmpty)
             login,
     };
-  }
-
-  /// Returns the cursor for the next page, or null when this was the last.
-  static String? _nextCursor(dynamic pageInfo) {
-    if (pageInfo is! Map || pageInfo['hasNextPage'] != true) return null;
-    final cursor = pageInfo['endCursor']?.toString();
-    return (cursor == null || cursor.isEmpty) ? null : cursor;
   }
 
   Set<String>? _readCache(String? cachePath, List<String> orgs) {

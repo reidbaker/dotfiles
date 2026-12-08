@@ -1,3 +1,4 @@
+import '../github_names.dart' show isKnownBotLogin;
 import 'models/pr_item.dart';
 import 'models/triage_config.dart';
 import 'models/triaged_item.dart';
@@ -931,7 +932,7 @@ class _ReviewSignals {
     final reviewedBefore = pr.latestReviewBy(config.isMyAccount) != null;
     final people = <String>{
       for (final login in pr.requestedReviewers)
-        if (!config.isMyAccount(login) && !_isBotLogin(login))
+        if (!config.isMyAccount(login) && !isKnownBotLogin(login))
           login.toLowerCase(),
       for (final r in pr.humanReviews)
         if (!config.isMyAccount(r.author)) r.author.toLowerCase(),
@@ -956,15 +957,10 @@ class _ReviewSignals {
       // so everyone still listed has not reviewed since being asked.
       silentCoReviewers: [
         for (final login in pr.requestedReviewers)
-          if (!config.isMyAccount(login) && !_isBotLogin(login)) login,
+          if (!config.isMyAccount(login) && !isKnownBotLogin(login)) login,
       ],
       ci: _PrCi.of(pr, config),
     );
-  }
-
-  static bool _isBotLogin(String login) {
-    final lower = login.toLowerCase();
-    return lower.endsWith('[bot]') || kBotReviewerLogins.contains(lower);
   }
 
   final bool isTeamAuthor;

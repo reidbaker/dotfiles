@@ -1,7 +1,7 @@
 import 'dart:io';
 
-import 'package:dotfiles/src/iterm_sessions/live_tabs.dart' show ProcessRunner;
 import 'package:dotfiles/src/iterm_sessions/models.dart';
+import 'package:dotfiles/src/process_runner.dart';
 
 /// Session TTY and custom RGB tab color extracted from iTerm2's SavedState.
 class SavedSessionColor {

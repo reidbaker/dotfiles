@@ -3,14 +3,9 @@ import 'dart:io';
 import 'package:dotfiles/src/iterm_sessions/history.dart';
 import 'package:dotfiles/src/iterm_sessions/models.dart';
 import 'package:dotfiles/src/iterm_sessions/process_table.dart';
+import 'package:dotfiles/src/process_runner.dart';
 import 'package:file/file.dart';
 import 'package:path/path.dart' as p;
-
-/// Function signature for running external processes (`osascript`, `ps`).
-typedef ProcessRunner = Future<ProcessResult> Function(
-  String executable,
-  List<String> arguments,
-);
 
 /// What an iTerm2 session's terminal is doing right now.
 enum TabActivity {

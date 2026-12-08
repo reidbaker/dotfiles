@@ -9,6 +9,7 @@ import 'package:dotfiles/src/iterm_sessions/models.dart';
 import 'package:dotfiles/src/iterm_sessions/process_lock.dart';
 import 'package:dotfiles/src/iterm_sessions/process_table.dart' show isJobTitle;
 import 'package:dotfiles/src/iterm_sessions/restore_planner.dart';
+import 'package:dotfiles/src/process_runner.dart';
 import 'package:file/file.dart';
 import 'package:file/local.dart';
 import 'package:path/path.dart' as p;
@@ -18,12 +19,7 @@ export 'package:dotfiles/src/iterm_sessions/history.dart'
 export 'package:dotfiles/src/iterm_sessions/iterm_state_reader.dart'
     show SavedSessionColor, parseSavedSessionXml, readItermSavedTabColors;
 export 'package:dotfiles/src/iterm_sessions/live_tabs.dart'
-    show
-        LiveTab,
-        PlainJetski,
-        ProcessRunner,
-        TabActivity,
-        resolvePlainJetskiConversations;
+    show LiveTab, PlainJetski, TabActivity, resolvePlainJetskiConversations;
 export 'package:dotfiles/src/iterm_sessions/models.dart';
 export 'package:dotfiles/src/iterm_sessions/restore_planner.dart'
     show RestorePlan, planRestore;

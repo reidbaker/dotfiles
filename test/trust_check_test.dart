@@ -128,6 +128,14 @@ const membershipConfig = TrustConfig(
   membershipAccount: 'reidbaker',
 );
 
+Future<ProcessResult> _prAndCommitsRunner(
+  String commitsStdout,
+  String exe,
+  List<String> args,
+) async => args.first == 'pr'
+    ? ProcessResult(0, 0, 'member\n', '')
+    : ProcessResult(0, 0, commitsStdout, '');
+
 void main() {
   group('TrustConfig', () {
     test('an empty file gives the defaults', () {
@@ -523,6 +531,34 @@ ignored_logins: [bot]
     test('an unreadable PR throws instead of reporting trusted', () async {
       expect(
         check(FakeGitHub(prAuthor: 'x', failPr: true)),
+        throwsA(isA<TrustCheckException>()),
+      );
+    });
+
+    test('malformed commits JSON maps to TrustCheckException', () async {
+      await expectLater(
+        TrustChecker(
+          runner: (exe, args) =>
+              _prAndCommitsRunner('{not valid json', exe, args),
+        ).check(
+          repo: 'flutter/flutter',
+          number: 1,
+          config: const TrustConfig(),
+        ),
+        throwsA(isA<TrustCheckException>()),
+      );
+    });
+
+    test('non-array commits JSON maps to TrustCheckException', () async {
+      await expectLater(
+        TrustChecker(
+          runner: (exe, args) =>
+              _prAndCommitsRunner('{"message":"unexpected"}', exe, args),
+        ).check(
+          repo: 'flutter/flutter',
+          number: 1,
+          config: const TrustConfig(),
+        ),
         throwsA(isA<TrustCheckException>()),
       );
     });
