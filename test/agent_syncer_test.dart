@@ -1,4 +1,4 @@
-import 'dart:io' show Platform, Process;
+import 'dart:io' show Platform, Process, ProcessException, ProcessResult;
 
 import 'package:dotfiles/agent_syncer.dart';
 import 'package:dotfiles/machine_selector.dart';
@@ -53,6 +53,7 @@ void main() {
     FileSystem? fileSystem,
     MachineSelector? machineSelector,
     List<String> externalSkillRoots = const [],
+    GitCloner? gitCloner,
   }) {
     return AgentSyncer(
       fs: fileSystem ?? fs,
@@ -63,6 +64,7 @@ void main() {
       machineSelector:
           machineSelector ?? const MachineSelector(activeTags: {'mac'}),
       externalSkillRoots: externalSkillRoots,
+      gitCloner: gitCloner,
     );
   }
 
@@ -622,6 +624,449 @@ void main() {
         macRules.disabled.map((f) => fs.path.basename(f.path)),
         equals(['c-cloudtop.md']),
       );
+    });
+
+    test(
+      'SyncConfig parses external git_url/clone_dir and skips invalid entries',
+      () {
+        final configFile = fs.file(
+          '$dotfilesDir/.agents/skills/skills_config.json',
+        );
+        configFile.parent.createSync(recursive: true);
+        configFile.writeAsStringSync('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "valid-skill",
+      "path": "~/repos/demo/skills/valid-skill",
+      "git_url": "  https://github.com/example/demo.git  ",
+      "clone_dir": "  ~/repos/demo  "
+    },
+    {
+      "name": "no-clone-meta",
+      "path": "~/repos/local/skill",
+      "git_url": "   ",
+      "clone_dir": 123
+    },
+    {
+      "name": "   ",
+      "path": "~/repos/empty-name/skill"
+    },
+    {
+      "name": "empty-path",
+      "path": ""
+    },
+    {
+      "name": "linux-only",
+      "path": "~/repos/linux/skill",
+      "machines": ["cloudtop"],
+      "git_url": "https://github.com/example/linux.git",
+      "clone_dir": "~/repos/linux"
+    }
+  ]
+}
+''');
+
+        final config = SyncConfig.tryLoad(
+          configFile: configFile,
+          listKey: 'skills',
+          selector: const MachineSelector(activeTags: {'mac'}),
+        )!;
+
+        expect(
+          config.externalSources,
+          equals({
+            'valid-skill': const ExternalSkillSource(
+              path: '~/repos/demo/skills/valid-skill',
+              gitUrl: 'https://github.com/example/demo.git',
+              cloneDir: '~/repos/demo',
+            ),
+            'no-clone-meta': const ExternalSkillSource(
+              path: '~/repos/local/skill',
+            ),
+          }),
+        );
+        expect(
+          config.disabledExternalSources,
+          equals({
+            'linux-only': const ExternalSkillSource(
+              path: '~/repos/linux/skill',
+              gitUrl: 'https://github.com/example/linux.git',
+              cloneDir: '~/repos/linux',
+            ),
+          }),
+        );
+      },
+    );
+  });
+
+  group('External skill auto-clone', () {
+    void writeCustomSkillsConfig(String jsonContent) {
+      fs
+          .file('$dotfilesDir/.agents/skills/skills_config.json')
+          .writeAsStringSync(jsonContent);
+    }
+
+    test('auto-clones missing repo, creates parent dir, and links skill', () {
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "packrat",
+      "path": "~/.local/share/external-skills/demo/skills/packrat",
+      "git_url": "https://github.com/example/demo.git",
+      "clone_dir": "~/.local/share/external-skills/demo"
+    }
+  ]
+}
+''');
+
+      final cloneCalls = <(String, String)>[];
+      final logs = <String>[];
+      final expectedCloneDir = '$homeDir/.local/share/external-skills/demo';
+
+      createSyncer(
+        logger: logs.add,
+        gitCloner: (url, targetDir) {
+          cloneCalls.add((url, targetDir));
+          expect(
+            fs.directory('$homeDir/.local/share/external-skills').existsSync(),
+            isTrue,
+          );
+          createSkillFile('$targetDir/skills/packrat', 'packrat');
+          return ProcessResult(0, 0, '', '');
+        },
+      ).syncAll();
+
+      expect(
+        cloneCalls,
+        equals([('https://github.com/example/demo.git', expectedCloneDir)]),
+      );
+      expectSymlink(
+        userSkillLink('packrat'),
+        '$expectedCloneDir/skills/packrat',
+      );
+      expect(
+        logs,
+        contains(
+          '  [CLONE] https://github.com/example/demo.git -> $expectedCloneDir',
+        ),
+      );
+    });
+
+    test('deduplicates shared clone_dir across sibling skills on success', () {
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "skill-a",
+      "path": "~/repos/shared/skills/skill-a",
+      "git_url": "https://github.com/example/shared.git",
+      "clone_dir": "~/repos/shared"
+    },
+    {
+      "name": "skill-b",
+      "path": "~/repos/shared/skills/skill-b",
+      "git_url": "https://github.com/example/shared.git",
+      "clone_dir": "~/repos/shared/"
+    }
+  ]
+}
+''');
+
+      final cloneCalls = <(String, String)>[];
+      createSyncer(
+        gitCloner: (url, targetDir) {
+          cloneCalls.add((url, targetDir));
+          createSkillFile('$targetDir/skills/skill-a', 'skill-a');
+          createSkillFile('$targetDir/skills/skill-b', 'skill-b');
+          return ProcessResult(0, 0, '', '');
+        },
+      ).syncAll();
+
+      expect(cloneCalls, hasLength(1));
+      expectSymlink(
+        userSkillLink('skill-a'),
+        '$homeDir/repos/shared/skills/skill-a',
+      );
+      expectSymlink(
+        userSkillLink('skill-b'),
+        '$homeDir/repos/shared/skills/skill-b',
+      );
+    });
+
+    test('does not retry a failed shared clone_dir for sibling skills', () {
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "skill-a",
+      "path": "~/repos/shared/skills/skill-a",
+      "git_url": "https://github.com/example/shared.git",
+      "clone_dir": "~/repos/shared"
+    },
+    {
+      "name": "skill-b",
+      "path": "~/repos/shared/skills/skill-b",
+      "git_url": "https://github.com/example/shared.git",
+      "clone_dir": "~/repos/shared"
+    }
+  ]
+}
+''');
+
+      var cloneAttempts = 0;
+      final logs = <String>[];
+      createSyncer(
+        logger: logs.add,
+        gitCloner: (url, targetDir) {
+          cloneAttempts++;
+          return ProcessResult(0, 128, '', 'fatal: could not read repo\n');
+        },
+      ).syncAll();
+
+      expect(cloneAttempts, equals(1));
+      expect(logs, contains(contains('[WARN] Failed to clone')));
+      expect(logs, contains(contains('fatal: could not read repo')));
+      expectSymlink(
+        userSkillLink('custom-skill'),
+        '$dotfilesDir/.agents/skills/custom-skill',
+      );
+    });
+
+    test('skips cloning when clone_dir already exists and links directly', () {
+      createSkillFile('$homeDir/repos/existing/skills/demo', 'demo');
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "demo",
+      "path": "~/repos/existing/skills/demo",
+      "git_url": "https://github.com/example/existing.git",
+      "clone_dir": "~/repos/existing"
+    }
+  ]
+}
+''');
+
+      var cloneAttempts = 0;
+      createSyncer(
+        gitCloner: (url, targetDir) {
+          cloneAttempts++;
+          return ProcessResult(0, 0, '', '');
+        },
+      ).syncAll();
+
+      expect(cloneAttempts, equals(0));
+      expectSymlink(
+        userSkillLink('demo'),
+        '$homeDir/repos/existing/skills/demo',
+      );
+    });
+
+    test('does not clone disabled external entries and still unlinks them', () {
+      final skillPath = '$homeDir/repos/cloudtop-only/skills/remote-skill';
+      fs.directory('$homeDir/.agents/skills').createSync(recursive: true);
+      userSkillLink('remote-skill').createSync(skillPath);
+
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "remote-skill",
+      "path": "~/repos/cloudtop-only/skills/remote-skill",
+      "machines": ["cloudtop"],
+      "git_url": "https://github.com/example/cloudtop-only.git",
+      "clone_dir": "~/repos/cloudtop-only"
+    }
+  ]
+}
+''');
+
+      var cloneAttempts = 0;
+      createSyncer(
+        machineSelector: const MachineSelector(activeTags: {'mac'}),
+        gitCloner: (url, targetDir) {
+          cloneAttempts++;
+          return ProcessResult(0, 0, '', '');
+        },
+      ).syncAll();
+
+      expect(cloneAttempts, equals(0));
+      expect(
+        fs.typeSync(userSkillLink('remote-skill').path, followLinks: false),
+        equals(FileSystemEntityType.notFound),
+      );
+    });
+
+    test('dry-run logs planned clone without invoking cloner or mkdir', () {
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "packrat",
+      "path": "~/.local/share/external-skills/demo/skills/packrat",
+      "git_url": "https://github.com/example/demo.git",
+      "clone_dir": "~/.local/share/external-skills/demo"
+    }
+  ]
+}
+''');
+
+      var cloneAttempts = 0;
+      final logs = <String>[];
+      createSyncer(
+        dryRun: true,
+        logger: logs.add,
+        gitCloner: (url, targetDir) {
+          cloneAttempts++;
+          return ProcessResult(0, 0, '', '');
+        },
+      ).syncAll();
+
+      expect(cloneAttempts, equals(0));
+      expect(
+        fs.directory('$homeDir/.local/share/external-skills').existsSync(),
+        isFalse,
+      );
+      expect(
+        logs,
+        contains(
+          '  [DRY-RUN] Would clone https://github.com/example/demo.git -> '
+          '$homeDir/.local/share/external-skills/demo',
+        ),
+      );
+    });
+
+    test('logs warning on ProcessException and continues syncing', () {
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "broken-skill",
+      "path": "~/repos/broken/skills/broken-skill",
+      "git_url": "https://github.com/example/broken.git",
+      "clone_dir": "~/repos/broken"
+    }
+  ]
+}
+''');
+
+      final logs = <String>[];
+      createSyncer(
+        logger: logs.add,
+        gitCloner: (url, targetDir) {
+          throw const ProcessException('git', ['clone'], 'git not found', 2);
+        },
+      ).syncAll();
+
+      expect(
+        logs,
+        contains(
+          '  [WARN] Failed to clone https://github.com/example/broken.git -> '
+          '$homeDir/repos/broken: git not found',
+        ),
+      );
+      expectSymlink(
+        userSkillLink('custom-skill'),
+        '$dotfilesDir/.agents/skills/custom-skill',
+      );
+      expectSymlink(
+        userSkillLink('brainstorming'),
+        '$dotfilesDir/third_party/superpowers/skills/brainstorming',
+      );
+    });
+
+    test(
+      'logs warning and skips clone on partial git_url/clone_dir config',
+      () {
+        createSkillFile('$homeDir/repos/present/skills/only-url', 'only-url');
+        writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "only-url",
+      "path": "~/repos/present/skills/only-url",
+      "git_url": "https://github.com/example/present.git"
+    },
+    {
+      "name": "only-dir",
+      "path": "~/repos/missing/skills/only-dir",
+      "clone_dir": "~/repos/missing"
+    }
+  ]
+}
+''');
+
+        var cloneAttempts = 0;
+        final logs = <String>[];
+        createSyncer(
+          logger: logs.add,
+          gitCloner: (url, targetDir) {
+            cloneAttempts++;
+            return ProcessResult(0, 0, '', '');
+          },
+        ).syncAll();
+
+        expect(cloneAttempts, equals(0));
+        expect(
+          logs.where((line) => line.contains('[WARN]')).toList(),
+          hasLength(2),
+        );
+        expectSymlink(
+          userSkillLink('only-url'),
+          '$homeDir/repos/present/skills/only-url',
+        );
+      },
+    );
+
+    test('deduplicates failed clone_dir across custom and external roots in syncAll', () {
+      writeCustomSkillsConfig('''
+{
+  "skills": ["custom-skill"],
+  "external": [
+    {
+      "name": "skill-a",
+      "path": "~/repos/shared/skills/skill-a",
+      "git_url": "https://github.com/example/shared.git",
+      "clone_dir": "~/repos/shared"
+    }
+  ]
+}
+''');
+      fs.directory('$homeDir/extra-root').createSync(recursive: true);
+      fs.file('$homeDir/extra-root/skills_config.json').writeAsStringSync('''
+{
+  "external": [
+    {
+      "name": "skill-b",
+      "path": "~/repos/shared/skills/skill-b",
+      "git_url": "https://github.com/example/shared.git",
+      "clone_dir": "~/repos/shared"
+    }
+  ]
+}
+''');
+
+      var cloneAttempts = 0;
+      createSyncer(
+        externalSkillRoots: ['~/extra-root'],
+        gitCloner: (url, targetDir) {
+          cloneAttempts++;
+          return ProcessResult(0, 128, '', 'network unavailable');
+        },
+      ).syncAll();
+
+      expect(cloneAttempts, equals(1));
     });
   });
 }

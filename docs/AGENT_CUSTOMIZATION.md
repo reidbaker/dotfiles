@@ -82,11 +82,60 @@ prompt_section_customization:
 
 ---
 
-## 4. Current `AgentSyncer` Behavior (`lib/agent_syncer.dart`)
+## 4. Skill Categories & External Skill Management
+
+Every skill synced by `AgentSyncer` falls into one of four categories:
+
+1. **Personally owned public skills (`.agents/skills/`)**:
+   * Authored and maintained directly in this repository, with allowlist and per-machine filters in `.agents/skills/skills_config.json`.
+2. **Vendored third-party public snapshots (`third_party/<repo>/skills/`)**:
+   * Upstream public skills snapshotted into this repository alongside their `LICENSE` and optional `third_party/<repo>/skills_config.json`.
+3. **Externally-maintained public skills (`.agents/skills/skills_config.json` `"external"`)**:
+   * Public skills maintained in separate git repositories rather than vendored here.
+   * When an enabled `"external"` entry sets both `git_url` and `clone_dir`, `sync_agents.dart` clones the repository once into `clone_dir` if that directory does not exist yet, then links `path`. Existing checkouts are never pulled or modified, and machine-disabled entries are only unlinked (never cloned).
+4. **Non-public / private third-party skills (outside this repo)**:
+   * Private or internal skills must never be committed to or referenced from this public `dotfiles` repository.
+   * Keep their `skills_config.json` manifest in a private or internal repository and symlink it to `~/.gemini/config/external_skills/skills_config.json` on each machine. `bin/sync_agents.dart` reads `~/.gemini/config/external_skills` by default.
+
+### Tracked Externally-Maintained Public Skills
+
+| Skill | Upstream Repository | Local Checkout (`clone_dir`) |
+| --- | --- | --- |
+| `skills-lint-setup` | `https://github.com/google/skills_lint.dart` | `~/Documents/skills_lint.dart` |
+| `skills-lint-validation` | `https://github.com/google/skills_lint.dart` | `~/Documents/skills_lint.dart` |
+| `packrat` | `https://github.com/gspencergoog/skills` | `~/.local/share/external-skills/gspencergoog-skills` |
+
+### `"external"` Entry Schema (`skills_config.json`)
+
+Each object in the `"external"` array supports these fields:
+
+```json
+{
+  "external": [
+    {
+      "name": "example-skill",
+      "path": "~/.local/share/external-skills/example-repo/skills/example-skill",
+      "machines": ["mac", "cloudtop"],
+      "git_url": "https://github.com/owner/example-repo.git",
+      "clone_dir": "~/.local/share/external-skills/example-repo"
+    }
+  ]
+}
+```
+
+* `name` (required): Symlink name created in `~/.agents/skills/` and `<dotfilesDir>/.gemini/skills/`.
+* `path` (required): Local directory containing `SKILL.md` (`~` expands to the home directory).
+* `machines` (optional): List of machine tags (`mac`, `cloudtop`, etc.). Omit to enable on all machines.
+* `git_url` and `clone_dir` (optional pair): When both are set and `clone_dir` is missing, `sync_agents.dart` runs `git clone -- <git_url> <clone_dir>` once per run per normalized `clone_dir` before linking. If only one is set, `sync_agents.dart` logs a warning and skips cloning.
+
+---
+
+## 5. Current `AgentSyncer` Behavior (`lib/agent_syncer.dart`)
 
 Running `dart run bin/sync_agents.dart` currently manages these targets:
 
 1. **Skills**:
+   * Auto-clones missing checkouts for enabled `"external"` entries that configure both `git_url` and `clone_dir` (leaving existing checkouts untouched).
    * Links enabled custom, external, and third-party skills into `~/.agents/skills/<name>` and `<dotfilesDir>/.gemini/skills/<name>`.
    * Ensures `~/.gemini/config/skills` symlinks to `~/.agents/skills` when missing.
 2. **Rules**:
