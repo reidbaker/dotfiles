@@ -36,20 +36,28 @@ Map<String, DiscoveredSession> summarizeHistory({
   return grouped;
 }
 
+/// Filters [sessions] to those active within [maxAge] of [now], newest first.
+List<DiscoveredSession> recentSessions(
+  Iterable<DiscoveredSession> sessions, {
+  required DateTime now,
+  required Duration maxAge,
+}) {
+  final cutoffMs = now.subtract(maxAge).millisecondsSinceEpoch;
+  return sessions.where((s) => s.lastTimestampMs >= cutoffMs).toList()
+    ..sort((a, b) => b.lastTimestampMs.compareTo(a.lastTimestampMs));
+}
+
 /// Returns conversations active within [maxAge] of [now], newest first.
 List<DiscoveredSession> discoverRecentSessions({
   required FileSystem fs,
   required String historyPath,
   required DateTime now,
   required Duration maxAge,
-}) {
-  final cutoffMs = now.subtract(maxAge).millisecondsSinceEpoch;
-  return summarizeHistory(
-      fs: fs,
-      historyPath: historyPath,
-    ).values.where((s) => s.lastTimestampMs >= cutoffMs).toList()
-    ..sort((a, b) => b.lastTimestampMs.compareTo(a.lastTimestampMs));
-}
+}) => recentSessions(
+  summarizeHistory(fs: fs, historyPath: historyPath).values,
+  now: now,
+  maxAge: maxAge,
+);
 
 DiscoveredSession? _parseHistoryLine(String line) {
   if (line.trim().isEmpty) return null;

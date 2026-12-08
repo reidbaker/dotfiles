@@ -73,6 +73,7 @@ class SessionManager {
     required this.fs,
     required this.manifestPath,
     required this.historyPath,
+    String? homeDir,
     ProcessRunner? runner,
     this.jetskiBinary = '/usr/local/bin/jetski',
     DateTime Function()? clock,
@@ -81,7 +82,8 @@ class SessionManager {
     this.settleAttempts = 3,
     this.settleDelay = const Duration(seconds: 2),
     bool Function(String path)? tryLock,
-  }) : runner = runner ?? Process.run,
+  }) : homeDir = homeDir ?? Platform.environment['HOME'] ?? '',
+       runner = runner ?? Process.run,
        clock = clock ?? DateTime.now,
        selfPid = selfPid ?? pid,
        sleep = sleep ?? Future<void>.delayed,
@@ -93,6 +95,7 @@ class SessionManager {
   /// Jetski CLI `history.jsonl`, used to name conversations of tabs that run
   /// `jetski` without `--conversation`.
   final String historyPath;
+  final String homeDir;
   final ProcessRunner runner;
   final String jetskiBinary;
   final DateTime Function() clock;
@@ -114,13 +117,23 @@ class SessionManager {
   /// File that records the pid of the running `watch` loop.
   String get watchLockPath => '$manifestPath.watch.pid';
 
-  LiveTabReader get _reader => LiveTabReader(
+  LiveTabReader get _reader => _readerWithHistory();
+
+  LiveTabReader _readerWithHistory([
+    Map<String, DiscoveredSession> Function()? loadHistory,
+  ]) => LiveTabReader(
     fs: fs,
     runner: runner,
     historyPath: historyPath,
     clock: clock,
     selfPid: selfPid,
+    loadHistory: loadHistory,
   );
+
+  Map<String, DiscoveredSession> Function() _lazyHistory() {
+    Map<String, DiscoveredSession>? cached;
+    return () => cached ??= summarizeHistory(fs: fs, historyPath: historyPath);
+  }
 
   /// Persists [tabs] to [manifestPath]. Returns false when the file already
   /// held the same content. Before replacing a manifest, copies it to
@@ -182,7 +195,11 @@ class SessionManager {
     bool historyFallback = false,
     Duration maxAge = const Duration(hours: 24),
   }) async {
-    final liveSpecs = await _liveSpecs(itermSqlitePath: itermSqlitePath);
+    final history = _lazyHistory();
+    final liveSpecs = await _snapshotFromLiveTabs(
+      itermSqlitePath: itermSqlitePath,
+      loadHistory: history,
+    );
     if (liveSpecs.isNotEmpty) {
       saveManifest(liveSpecs);
       return liveSpecs;
@@ -190,37 +207,36 @@ class SessionManager {
     if (!historyFallback) return const [];
 
     final fallbackSpecs = await _snapshotFromProcessesOrHistory(
-      existingById: {for (final tab in loadManifest()) tab.conversationId: tab},
-      summaries: summarizeHistory(fs: fs, historyPath: historyPath),
+      existingById: _manifestById(),
+      summaries: history(),
       maxAge: maxAge,
     );
     if (fallbackSpecs.isNotEmpty) saveManifest(fallbackSpecs);
     return fallbackSpecs;
   }
 
-  Future<List<TabSpec>> _liveSpecs({String? itermSqlitePath}) =>
-      _snapshotFromLiveTabs(
-        existingById: {
-          for (final tab in loadManifest()) tab.conversationId: tab,
-        },
-        summaries: summarizeHistory(fs: fs, historyPath: historyPath),
-        itermSqlitePath: itermSqlitePath,
-      );
+  Map<String, TabSpec> _manifestById() => {
+    for (final tab in loadManifest()) tab.conversationId: tab,
+  };
 
   Future<List<TabSpec>> _snapshotFromLiveTabs({
-    required Map<String, TabSpec> existingById,
-    required Map<String, DiscoveredSession> summaries,
+    required Map<String, DiscoveredSession> Function() loadHistory,
     String? itermSqlitePath,
   }) async {
-    final jetskiTabs = (await _reader.read()).where(
-      (t) => t.conversationId != null,
-    );
+    final jetskiTabs = (await _readerWithHistory(
+      loadHistory,
+    ).read()).where((t) => t.conversationId != null).toList();
     if (jetskiTabs.isEmpty) return const [];
 
-    final home = Platform.environment['HOME'] ?? '';
-    final sqlite = itermSqlitePath ?? _defaultItermSqlitePath(home);
+    final existingById = _manifestById();
+    final summaries = loadHistory();
+    final sqlite = itermSqlitePath ?? _defaultItermSqlitePath(homeDir);
     final ttyColors = fs.file(sqlite).existsSync()
-        ? await readItermSavedTabColors(sqlitePath: sqlite, runner: runner)
+        ? await readItermSavedTabColors(
+            sqlitePath: sqlite,
+            runner: runner,
+            fs: fs,
+          )
         : const <String, RgbColor>{};
 
     return [
@@ -230,7 +246,7 @@ class SessionManager {
           existing: existingById[tab.conversationId],
           info: summaries[tab.conversationId],
           liveColor: ttyColors[tab.tty],
-          home: home,
+          home: homeDir,
         ),
     ];
   }
@@ -267,9 +283,8 @@ class SessionManager {
     final openIds = await findOpenConversationIds();
     final targetIds = openIds.isNotEmpty
         ? openIds
-        : discoverRecentSessions(
-            fs: fs,
-            historyPath: historyPath,
+        : recentSessions(
+            summaries.values,
             now: clock(),
             maxAge: maxAge,
           ).map((s) => s.conversationId).toSet();
@@ -427,7 +442,7 @@ class SessionManager {
   /// Snapshots the live tabs, keeping recently missing saved tabs. Returns
   /// the saved tabs, or null when the manifest did not change.
   Future<List<TabSpec>?> _watchSnapshot(Map<String, int> misses) async {
-    final live = await _liveSpecs();
+    final live = await _snapshotFromLiveTabs(loadHistory: _lazyHistory());
     if (live.isEmpty) return null;
     final liveIds = {for (final t in live) t.conversationId};
     misses.removeWhere((cid, _) => liveIds.contains(cid));
@@ -485,13 +500,14 @@ String _escapeAppleScript(String value) =>
 Future<int> runJetskiTabsCli(
   List<String> args, {
   required FileSystem fs,
+  String? homeDir,
   ProcessRunner? runner,
   StringSink? out,
   StringSink? err,
 }) async {
   final stdoutSink = out ?? stdout;
   final stderrSink = err ?? stderr;
-  final home = Platform.environment['HOME'] ?? '';
+  final home = homeDir ?? Platform.environment['HOME'] ?? '';
   final parser = _buildCliParser(home);
 
   final ArgResults opts;
@@ -513,6 +529,7 @@ Future<int> runJetskiTabsCli(
     fs: fs,
     manifestPath: opts.option('manifest')!,
     historyPath: opts.option('history')!,
+    homeDir: home,
     runner: runner,
   );
 

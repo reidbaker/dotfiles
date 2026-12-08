@@ -132,7 +132,10 @@ class LiveTabReader {
     required this.historyPath,
     required this.clock,
     required this.selfPid,
-  });
+    Map<String, DiscoveredSession> Function()? loadHistory,
+  }) : _loadHistory =
+           loadHistory ??
+           (() => summarizeHistory(fs: fs, historyPath: historyPath));
 
   final FileSystem fs;
   final ProcessRunner runner;
@@ -142,6 +145,7 @@ class LiveTabReader {
   /// This process; its terminal counts as idle so `restore` can type into
   /// the tab it runs in once it exits.
   final int selfPid;
+  final Map<String, DiscoveredSession> Function() _loadHistory;
 
   /// Returns every iTerm2 session in order, or an empty list when iTerm2 is
   /// not running. Never launches iTerm2.
@@ -222,7 +226,7 @@ class LiveTabReader {
     if (plain.isEmpty) return const {};
     return resolvePlainJetskiConversations(
       processes: plain,
-      conversations: summarizeHistory(fs: fs, historyPath: historyPath).values,
+      conversations: _loadHistory().values,
       claimed: {for (final e in ps) ?e.conversationId},
     );
   }

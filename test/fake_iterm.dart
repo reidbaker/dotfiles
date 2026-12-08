@@ -90,15 +90,12 @@ class FakeMac {
   /// AppleScript passed to `osascript` that types into or opens tabs.
   final List<String> restoreScripts = [];
 
-  /// Pids answered by `ps -p <pid> -o command=`.
-  final Map<int, String> commandsByPid = {};
-
   Future<ProcessResult> run(String exe, List<String> args) async {
     switch (exe) {
       case 'osascript':
         return _osascript(args.last);
       case 'ps':
-        return _ps(args);
+        return _ps();
       case 'lsof':
         return _lsof(args.last);
       default:
@@ -119,13 +116,7 @@ class FakeMac {
     return ProcessResult(0, 0, out, '');
   }
 
-  ProcessResult _ps(List<String> args) {
-    if (args.first == '-p') {
-      final command = commandsByPid[int.parse(args[1])];
-      return command == null
-          ? ProcessResult(0, 1, '', '')
-          : ProcessResult(0, 0, '$command\n', '');
-    }
+  ProcessResult _ps() {
     final rows = [...tabs.expand((t) => t.psRows()), ...extraPsRows];
     return ProcessResult(0, 0, '${rows.join('\n')}\n', '');
   }
