@@ -19,6 +19,12 @@ This repository serves as the single source of truth for agent configurations an
   * Skills created and maintained in external upstream repositories that provide useful tooling and framework capabilities.
   * Organized by contributing repository (e.g. `superpowers`, `dash_skills`), with each vendor directory tracking its upstream source, license, and skills snapshot.
 
+* **Externally-Maintained Public Skills (`.agents/skills/skills_config.json` `"external"`)**:
+  * Public upstream skills referenced by local path with optional `git_url` and `clone_dir` fields so `sync_agents.dart` auto-clones missing checkouts without modifying existing ones.
+
+* **Private / Non-Public Skills (`~/.gemini/config/external_skills/skills_config.json`)**:
+  * Kept strictly outside this public repository in a private manifest symlinked to `~/.gemini/config/external_skills/skills_config.json` on each machine. See [`docs/AGENT_CUSTOMIZATION.md`](docs/AGENT_CUSTOMIZATION.md) for the schema and skill category rules.
+
 * **Agent Persona (`.agents/agents/reidbaker-agent/`)**:
   * Reid Baker's primary agent configuration.
 
@@ -52,7 +58,7 @@ git config core.hooksPath .githooks
 
 ### 1. Synchronize Agent Skills & Personas
 
-Link all custom and third-party skills and personas into your global `~/.agents` directory (enabling them across all repositories on this machine):
+Auto-clone any missing externally-maintained public skill repositories and link all enabled custom, external, and third-party skills, rules, and personas into `~/.agents` and `~/.gemini/config` (including any private manifest symlinked at `~/.gemini/config/external_skills/skills_config.json`):
 
 ```bash
 dart run bin/sync_agents.dart

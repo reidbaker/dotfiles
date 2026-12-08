@@ -12,5 +12,25 @@
     "pr-triage",
     "repo-health-audit",
     "review-value-audit"
+  ],
+  "external": [
+    {
+      "name": "skills-lint-setup",
+      "path": "~/Documents/skills_lint.dart/packages/skills_lint/skills/skills-lint-setup",
+      "git_url": "https://github.com/google/skills_lint.dart.git",
+      "clone_dir": "~/Documents/skills_lint.dart"
+    },
+    {
+      "name": "skills-lint-validation",
+      "path": "~/Documents/skills_lint.dart/packages/skills_lint/skills/skills-lint-validation",
+      "git_url": "https://github.com/google/skills_lint.dart.git",
+      "clone_dir": "~/Documents/skills_lint.dart"
+    },
+    {
+      "name": "packrat",
+      "path": "~/.local/share/external-skills/gspencergoog-skills/skills/packrat",
+      "git_url": "https://github.com/gspencergoog/skills.git",
+      "clone_dir": "~/.local/share/external-skills/gspencergoog-skills"
+    }
   ]
 }

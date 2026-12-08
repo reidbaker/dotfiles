@@ -1,4 +1,10 @@
-import 'dart:io' show Platform;
+import 'dart:io'
+    show
+        FileSystemException,
+        Platform,
+        Process,
+        ProcessException,
+        ProcessResult;
 
 import 'package:file/file.dart';
 import 'package:file/local.dart';
@@ -7,6 +13,12 @@ import 'package:path/path.dart' as p;
 import 'machine_selector.dart';
 import 'sync_action.dart';
 import 'sync_result.dart';
+
+/// Clones a git repository at [gitUrl] into [targetDir].
+typedef GitCloner = ProcessResult Function(String gitUrl, String targetDir);
+
+ProcessResult _defaultGitCloner(String gitUrl, String targetDir) =>
+    Process.runSync('git', ['clone', '--', gitUrl, targetDir]);
 
 /// Orchestrates synchronization of custom authored skills, third-party skills,
 /// external skill roots, rules, and agent personas into `~/.agents/` and
@@ -20,13 +32,15 @@ class AgentSyncer {
     this.logger,
     MachineSelector? machineSelector,
     this.externalSkillRoots = const [],
+    GitCloner? gitCloner,
   }) : fs = fs ?? const LocalFileSystem(),
        machineSelector =
            machineSelector ??
            MachineSelector.detect(
              isMacOS: Platform.isMacOS,
              isLinux: Platform.isLinux,
-           );
+           ),
+       gitCloner = gitCloner ?? _defaultGitCloner;
 
   final FileSystem fs;
   final String dotfilesDir;
@@ -35,6 +49,7 @@ class AgentSyncer {
   final void Function(String message)? logger;
   final MachineSelector machineSelector;
   final List<String> externalSkillRoots;
+  final GitCloner gitCloner;
 
   p.Context get pathContext => fs.path;
 
@@ -75,15 +90,22 @@ class AgentSyncer {
     _prepareTargetDirectories();
 
     final seenSkillNames = <String>{};
+    final attemptedCloneDirs = <String>{};
 
     _log('\nLinking custom authored skills (.agents/skills/):');
-    final customActions = syncCustomSkills(seenSkillNames);
+    final customActions = syncCustomSkills(seenSkillNames, attemptedCloneDirs);
 
     _log('\nLinking external skill roots:');
-    final externalActions = syncExternalSkillRoots(seenSkillNames);
+    final externalActions = syncExternalSkillRoots(
+      seenSkillNames,
+      attemptedCloneDirs,
+    );
 
     _log('\nLinking third-party skills (third_party/*/skills/):');
-    final thirdPartyActions = syncThirdPartySkills(seenSkillNames);
+    final thirdPartyActions = syncThirdPartySkills(
+      seenSkillNames,
+      attemptedCloneDirs,
+    );
 
     _log('\nLinking rules (.agents/rules/ -> ~/.gemini/config/rules/):');
     final ruleActions = syncRules();
@@ -121,7 +143,10 @@ class AgentSyncer {
   }
 
   /// Syncs custom authored skills located in `.agents/skills/`.
-  List<SyncAction> syncCustomSkills([Set<String>? seenNames]) {
+  List<SyncAction> syncCustomSkills([
+    Set<String>? seenNames,
+    Set<String>? attemptedCloneDirs,
+  ]) {
     final customDir = fs.directory(customSkillsSrcDir);
     if (!customDir.existsSync()) {
       return const [];
@@ -132,11 +157,16 @@ class AgentSyncer {
         pathContext.join(customSkillsSrcDir, 'skills_config.json'),
       ),
       seenNames: seenNames,
+      attemptedCloneDirs: attemptedCloneDirs ?? <String>{},
     );
   }
 
   /// Syncs additional external skill roots (such as `ai-team` or CitC roots).
-  List<SyncAction> syncExternalSkillRoots([Set<String>? seenNames]) {
+  List<SyncAction> syncExternalSkillRoots([
+    Set<String>? seenNames,
+    Set<String>? attemptedCloneDirs,
+  ]) {
+    final cloneDirs = attemptedCloneDirs ?? <String>{};
     final actions = <SyncAction>[];
     for (final root in externalSkillRoots) {
       final resolvedRoot = _expandHome(root);
@@ -152,6 +182,7 @@ class AgentSyncer {
             pathContext.join(resolvedRoot, 'skills_config.json'),
           ),
           seenNames: seenNames,
+          attemptedCloneDirs: cloneDirs,
         ),
       );
     }
@@ -159,12 +190,16 @@ class AgentSyncer {
   }
 
   /// Syncs third-party skills located in `third_party/<repo>/skills/`.
-  List<SyncAction> syncThirdPartySkills([Set<String>? seenNames]) {
+  List<SyncAction> syncThirdPartySkills([
+    Set<String>? seenNames,
+    Set<String>? attemptedCloneDirs,
+  ]) {
     final tpDir = fs.directory(thirdPartySrcDir);
     if (!tpDir.existsSync()) {
       return const [];
     }
 
+    final cloneDirs = attemptedCloneDirs ?? <String>{};
     final actions = <SyncAction>[];
     for (final repoDir in _listSubdirectories(tpDir)) {
       final skillsDir = fs.directory(pathContext.join(repoDir.path, 'skills'));
@@ -178,6 +213,7 @@ class AgentSyncer {
             pathContext.join(repoDir.path, 'skills_config.json'),
           ),
           seenNames: seenNames,
+          attemptedCloneDirs: cloneDirs,
         ),
       );
     }
@@ -188,6 +224,7 @@ class AgentSyncer {
     required Directory skillsDir,
     required File configFile,
     required Set<String>? seenNames,
+    required Set<String> attemptedCloneDirs,
   }) {
     final config = SyncConfig.tryLoad(
       configFile: configFile,
@@ -204,7 +241,9 @@ class AgentSyncer {
       }
     }
     if (config != null) {
-      actions.addAll(_syncExternalEntries(config, seenNames));
+      actions.addAll(
+        _syncExternalEntries(config, seenNames, attemptedCloneDirs),
+      );
     }
     return actions;
   }
@@ -212,10 +251,18 @@ class AgentSyncer {
   List<SyncAction> _syncExternalEntries(
     SyncConfig config,
     Set<String>? seenNames,
+    Set<String> attemptedCloneDirs,
   ) {
     final actions = <SyncAction>[];
     for (final entry in config.externalSources.entries) {
-      final targetSrc = _expandHome(entry.value);
+      final targetSrc = _expandHome(entry.value.path);
+      if (seenNames != null && seenNames.contains(entry.key)) {
+        actions.addAll(
+          _syncSingleSkill(targetSrc, seenNames, overrideName: entry.key),
+        );
+        continue;
+      }
+      _ensureExternalRepoCloned(entry.key, entry.value, attemptedCloneDirs);
       if (!fs.directory(targetSrc).existsSync()) {
         _log('  [SKIP] ${entry.key} -> missing source $targetSrc');
         continue;
@@ -225,10 +272,79 @@ class AgentSyncer {
       );
     }
     for (final entry in config.disabledExternalSources.entries) {
-      final targetSrc = _expandHome(entry.value);
+      final targetSrc = _expandHome(entry.value.path);
       _unlinkUnlistedSkill(targetSrc, overrideName: entry.key);
     }
     return actions;
+  }
+
+  void _ensureExternalRepoCloned(
+    String skillName,
+    ExternalSkillSource source,
+    Set<String> attemptedCloneDirs,
+  ) {
+    final gitUrl = source.gitUrl?.trim();
+    final cloneDir = source.cloneDir?.trim();
+    final hasGitUrl = gitUrl != null && gitUrl.isNotEmpty;
+    final hasCloneDir = cloneDir != null && cloneDir.isNotEmpty;
+    if (!hasGitUrl && !hasCloneDir) {
+      return;
+    }
+    if (!hasGitUrl || !hasCloneDir) {
+      _log(
+        '  [WARN] $skillName -> both git_url and clone_dir are required to '
+        'auto-clone; skipping clone',
+      );
+      return;
+    }
+
+    final expandedCloneDir = pathContext.normalize(_expandHome(cloneDir));
+    if (fs.directory(expandedCloneDir).existsSync()) {
+      return;
+    }
+    if (!attemptedCloneDirs.add(expandedCloneDir)) {
+      return;
+    }
+    if (fs.typeSync(expandedCloneDir, followLinks: false) !=
+        FileSystemEntityType.notFound) {
+      _log(
+        '  [WARN] $skillName -> cannot clone into $expandedCloneDir '
+        '(non-directory exists)',
+      );
+      return;
+    }
+    if (dryRun) {
+      _log('  [DRY-RUN] Would clone $gitUrl -> $expandedCloneDir');
+      return;
+    }
+
+    _cloneExternalRepo(gitUrl, expandedCloneDir);
+  }
+
+  void _cloneExternalRepo(String gitUrl, String expandedCloneDir) {
+    try {
+      fs
+          .directory(pathContext.dirname(expandedCloneDir))
+          .createSync(recursive: true);
+      _log('  [CLONE] $gitUrl -> $expandedCloneDir');
+      final result = gitCloner(gitUrl, expandedCloneDir);
+      if (result.exitCode != 0) {
+        final detail = '${result.stderr ?? ''}'.trim();
+        final suffix = detail.isEmpty ? '' : ': $detail';
+        _log(
+          '  [WARN] Failed to clone $gitUrl -> $expandedCloneDir '
+          '(exit ${result.exitCode})$suffix',
+        );
+      }
+    } on ProcessException catch (e) {
+      _log(
+        '  [WARN] Failed to clone $gitUrl -> $expandedCloneDir: ${e.message}',
+      );
+    } on FileSystemException catch (e) {
+      _log(
+        '  [WARN] Failed to clone $gitUrl -> $expandedCloneDir: ${e.message}',
+      );
+    }
   }
 
   String _expandHome(String rawPath) {

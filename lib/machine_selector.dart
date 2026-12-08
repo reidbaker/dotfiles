@@ -48,6 +48,31 @@ class MachineSelector {
   }
 }
 
+/// Location and optional auto-clone metadata for an external skill entry in
+/// `skills_config.json`.
+class ExternalSkillSource {
+  const ExternalSkillSource({required this.path, this.gitUrl, this.cloneDir});
+
+  final String path;
+  final String? gitUrl;
+  final String? cloneDir;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExternalSkillSource &&
+          other.path == path &&
+          other.gitUrl == gitUrl &&
+          other.cloneDir == cloneDir;
+
+  @override
+  int get hashCode => Object.hash(path, gitUrl, cloneDir);
+
+  @override
+  String toString() =>
+      'ExternalSkillSource(path: $path, gitUrl: $gitUrl, cloneDir: $cloneDir)';
+}
+
 /// Parsed allowlist and machine filters from a `skills_config.json` or
 /// `rules_config.json` file.
 class SyncConfig {
@@ -60,8 +85,8 @@ class SyncConfig {
 
   final Set<String> enabledNames;
   final Set<String> disabledNames;
-  final Map<String, String> externalSources;
-  final Map<String, String> disabledExternalSources;
+  final Map<String, ExternalSkillSource> externalSources;
+  final Map<String, ExternalSkillSource> disabledExternalSources;
 
   /// Returns true when [name] is allowlisted and not disabled for the host.
   bool isEnabled(String name) =>
@@ -182,30 +207,46 @@ class SyncConfig {
     }
   }
 
-  static ({Map<String, String> enabled, Map<String, String> disabled})
+  static ({
+    Map<String, ExternalSkillSource> enabled,
+    Map<String, ExternalSkillSource> disabled,
+  })
   _parseExternal(Object? raw, MachineSelector selector) {
     if (raw is! List<Object?>) {
       return (enabled: const {}, disabled: const {});
     }
-    final enabled = <String, String>{};
-    final disabled = <String, String>{};
+    final enabled = <String, ExternalSkillSource>{};
+    final disabled = <String, ExternalSkillSource>{};
     for (final item in raw) {
       if (item is! Map<String, Object?>) {
         continue;
       }
-      final name = item['name'];
-      final path = item['path'];
-      if (name is! String || path is! String) {
+      final name = _readNonEmptyString(item['name']);
+      final path = _readNonEmptyString(item['path']);
+      if (name == null || path == null) {
         continue;
       }
+      final source = ExternalSkillSource(
+        path: path,
+        gitUrl: _readNonEmptyString(item['git_url']),
+        cloneDir: _readNonEmptyString(item['clone_dir']),
+      );
       final machines = _readStringSet(item['machines']);
       if (selector.matches(machines)) {
-        enabled[name] = path;
+        enabled[name] = source;
       } else {
-        disabled[name] = path;
+        disabled[name] = source;
       }
     }
     return (enabled: enabled, disabled: disabled);
+  }
+
+  static String? _readNonEmptyString(Object? raw) {
+    if (raw is! String) {
+      return null;
+    }
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   static Set<String>? _readStringSet(Object? raw) {
