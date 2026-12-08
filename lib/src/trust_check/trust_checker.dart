@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../gh_as/gh_as_policy.dart' show kTokenUnavailableExitCode;
-import '../pr_triage/github_fetcher.dart'
-    show CommandRunner, defaultCommandRunner;
+import '../github_cli.dart' show flattenSlurpedPages, ghJson;
+import '../process_runner.dart';
 import 'trust_config.dart';
 
 /// Why a login was or was not trusted.
@@ -81,13 +81,13 @@ class TrustCheckException implements Exception {
 /// commit reads always run as the active gh account.
 class TrustChecker {
   TrustChecker({
-    CommandRunner? runner,
+    ProcessRunner? runner,
     this.readAsExecutable,
     void Function(String message)? warn,
-  }) : _runner = runner ?? defaultCommandRunner,
+  }) : _runner = runner ?? Process.run,
        _warn = warn ?? stderr.writeln;
 
-  final CommandRunner _runner;
+  final ProcessRunner _runner;
   final void Function(String message) _warn;
 
   /// Path of `bin/gh_read_as`. Without it, lookups run as the active account.
@@ -146,15 +146,19 @@ class TrustChecker {
       );
     }
 
-    final commitsRes = await _runner('gh', [
-      'api',
-      '--paginate',
-      '--slurp',
-      'repos/$repo/pulls/$number/commits',
-    ]);
-    if (commitsRes.exitCode != 0) {
+    final List<Map<String, dynamic>> commits;
+    try {
+      commits = flattenSlurpedPages(
+        await ghJson(_runner, [
+          'api',
+          '--paginate',
+          '--slurp',
+          'repos/$repo/pulls/$number/commits',
+        ]),
+      );
+    } on FormatException catch (e) {
       throw TrustCheckException(
-        'could not list commits for $repo#$number: ${commitsRes.stderr}'.trim(),
+        'could not list commits for $repo#$number: ${e.message}'.trim(),
       );
     }
 
@@ -165,9 +169,7 @@ class TrustChecker {
     final author = (prRes.stdout as String).trim();
     if (author.isNotEmpty) add(author);
 
-    for (final commit in _flattenPages(
-      jsonDecode(commitsRes.stdout as String),
-    )) {
+    for (final commit in commits) {
       for (final role in const ['author', 'committer']) {
         final user = commit[role];
         final login = user is Map ? user['login'] as String? : null;
@@ -181,18 +183,6 @@ class TrustChecker {
       }
     }
     return seen.values.toList()..sort();
-  }
-
-  /// `--slurp` wraps each page in an outer list.
-  static Iterable<Map<String, dynamic>> _flattenPages(dynamic decoded) sync* {
-    if (decoded is! List) return;
-    for (final page in decoded) {
-      if (page is List) {
-        yield* page.whereType<Map<String, dynamic>>();
-      } else if (page is Map<String, dynamic>) {
-        yield page;
-      }
-    }
   }
 
   Future<LoginVerdict> _verdictFor(
@@ -241,7 +231,7 @@ class _MembershipLookups {
     required this.account,
   });
 
-  final CommandRunner runner;
+  final ProcessRunner runner;
   final void Function(String message) warn;
   final String? readAsExecutable;
 

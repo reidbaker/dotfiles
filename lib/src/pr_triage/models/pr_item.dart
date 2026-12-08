@@ -1,3 +1,5 @@
+import '../../github_names.dart' show isKnownBotLogin;
+
 /// Represents the overall status of CI checks on a PR.
 enum CiStatus {
   passing,
@@ -24,18 +26,6 @@ enum CiStatus {
     };
   }
 }
-
-/// Logins that publish automated reviews. Their verdicts must never gate
-/// human triage decisions.
-const Set<String> kBotReviewerLogins = {
-  'gemini-code-assist',
-  'github-actions',
-  'dependabot',
-  'auto-submit',
-  'flutter-dashboard',
-  'copilot-pull-request-reviewer',
-  'fluttergithubbot',
-};
 
 /// Represents a review left on a PR.
 class PrReview {
@@ -64,10 +54,7 @@ class PrReview {
   bool get isCommented => state == 'COMMENTED';
 
   /// True for automated reviewers, matched by suffix or known-login set.
-  bool get isBot {
-    final lower = author.toLowerCase();
-    return lower.endsWith('[bot]') || kBotReviewerLogins.contains(lower);
-  }
+  bool get isBot => isKnownBotLogin(author);
 
   Map<String, dynamic> toJson() => {
     'author': author,
@@ -123,10 +110,7 @@ class PrComment {
   final List<String> mentions;
   final String excerpt;
 
-  bool get isBot {
-    final lower = author.toLowerCase();
-    return lower.endsWith('[bot]') || kBotReviewerLogins.contains(lower);
-  }
+  bool get isBot => isKnownBotLogin(author);
 
   Map<String, dynamic> toJson() => {
     'author': author,

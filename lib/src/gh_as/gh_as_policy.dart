@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import '../github_names.dart';
-import '../pr_triage/github_fetcher.dart' show CommandRunner;
+import '../process_runner.dart';
 
 /// Exit code of `bin/gh_as` when a request is not on its allowlist.
 const kRejectedExitCode = 64;
@@ -171,7 +171,7 @@ String get writeUsage => [
 /// approved. Throws [GhAsException] when the request is not allowed.
 Future<List<List<String>>> planWrite(
   List<String> args,
-  CommandRunner runner,
+  ProcessRunner runner,
 ) async {
   if (args.length != 4 || !isGitHubLogin(args[0])) {
     throw GhAsException(writeUsage);
@@ -237,7 +237,7 @@ List<List<String>> _addLabel(String repo, String pr, String label) => [
 Future<List<int>> _forkRunsAwaitingApproval(
   String repo,
   String sha,
-  CommandRunner runner,
+  ProcessRunner runner,
 ) async {
   final res = await runner('gh', [
     'api',

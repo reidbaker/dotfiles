@@ -5,7 +5,7 @@
 /// `repo-health-audit` skill starts from facts that tests pin down.
 library;
 
-import '../pr_triage/models/pr_item.dart' show kBotReviewerLogins;
+import '../github_names.dart' show isKnownBotLogin, loginOf;
 
 /// A git tag and the date it was created. Annotated tags carry the tagging
 /// date; lightweight tags carry their commit's date.
@@ -40,30 +40,26 @@ Map<String, int> countBy(Iterable<String> keys) {
 /// Whole days between [from] and [to].
 int daysBetween(DateTime from, DateTime to) => to.difference(from).inDays;
 
-const Set<String> _extraBotLogins = {'flutteractionsbot'};
-
-/// Whether [login] is an automated account: a `[bot]` suffix, a GitHub App
-/// (`app/...` in `gh --json` output), an autoroller or `-bot` account, or a
-/// known bot login shared with `pr_triage`.
+/// Whether [login] is an automated account for repository-health stats.
+///
+/// Broader than [isKnownBotLogin] (which only matches `[bot]` suffixes and the
+/// curated bot set in `github_names.dart`): also matches GitHub Apps
+/// (`app/...` in `gh --json` output), autorollers (`autoroll`), and `-bot`
+/// suffixes.
 bool isBotLogin(String login) {
   final lower = login.toLowerCase();
-  return lower.endsWith('[bot]') ||
+  return isKnownBotLogin(lower) ||
       lower.startsWith('app/') ||
       lower.contains('autoroll') ||
-      lower.endsWith('-bot') ||
-      kBotReviewerLogins.contains(lower) ||
-      _extraBotLogins.contains(lower);
+      lower.endsWith('-bot');
 }
 
 DateTime? _date(Object? raw) =>
     raw is String && raw.isNotEmpty ? DateTime.tryParse(raw) : null;
 
-String _login(Object? author) =>
-    author is Map ? (author['login'] as String? ?? 'ghost') : 'ghost';
-
 /// Whether a `gh --json` author object is a bot.
 bool isBotAuthor(Object? author) =>
-    (author is Map && author['is_bot'] == true) || isBotLogin(_login(author));
+    (author is Map && author['is_bot'] == true) || isBotLogin(loginOf(author));
 
 bool _createdSince(Map<String, Object?> item, DateTime since) {
   final created = _date(item['createdAt']);
@@ -181,7 +177,7 @@ final class PrStats {
       botAuthored: inWindow.where((pr) => isBotAuthor(pr['author'])).length,
       authors: countBy([
         for (final pr in inWindow)
-          if (!isBotAuthor(pr['author'])) _login(pr['author']),
+          if (!isBotAuthor(pr['author'])) loginOf(pr['author']),
       ]),
       reviewers: reviewerCounts,
       topReviewerShare: humanMerged.isEmpty || reviewerCounts.isEmpty
@@ -236,12 +232,12 @@ final class PrStats {
 
 /// Logins of [pr]'s reviewers other than its author, without bots.
 Set<String> humanReviewersOf(Map<String, Object?> pr) {
-  final author = _login(pr['author']);
+  final author = loginOf(pr['author']);
   final reviews = pr['reviews'];
   if (reviews is! List) return const {};
   return {
     for (final r in reviews)
-      if (r is Map && !isBotLogin(_login(r['author']))) _login(r['author']),
+      if (r is Map && !isBotLogin(loginOf(r['author']))) loginOf(r['author']),
   }..remove(author);
 }
 
@@ -276,7 +272,7 @@ final class IssueStats {
       ]),
       medianDaysToClose: median(closeDays),
       p90DaysToClose: percentile(closeDays, 0.9),
-      authors: countBy(inWindow.map((i) => _login(i['author']))),
+      authors: countBy(inWindow.map((i) => loginOf(i['author']))),
     );
   }
 

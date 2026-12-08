@@ -3,8 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-import '../pr_triage/github_fetcher.dart'
-    show CommandRunner, defaultCommandRunner;
+import '../process_runner.dart';
 import 'repo_health_ownership.dart';
 import 'repo_health_stats.dart';
 
@@ -103,9 +102,9 @@ final class RepoHealthCollector {
     required this.repo,
     required this.clonePath,
     this.listLimit = kListLimit,
-    CommandRunner? runner,
+    ProcessRunner? runner,
     DateTime? now,
-  }) : _runner = runner ?? defaultCommandRunner,
+  }) : _runner = runner ?? Process.run,
        _now = now ?? DateTime.now().toUtc();
 
   /// `owner/name`.
@@ -117,7 +116,7 @@ final class RepoHealthCollector {
   /// How many items each PR and issue list fetches.
   final int listLimit;
 
-  final CommandRunner _runner;
+  final ProcessRunner _runner;
   final DateTime _now;
 
   /// Collects every metric. [windowDays] bounds PRs, issues and commits;

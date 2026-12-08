@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dotfiles/src/github_names.dart';
 import 'package:dotfiles/src/pr_triage/github_fetcher.dart';
 import 'package:dotfiles/src/pr_triage/ready_check.dart';
 import 'package:test/test.dart';
@@ -163,9 +164,11 @@ void _unreviewedCommitsTests() {
 }
 
 void _isBotAccountTests() {
-  test('detects bots by GraphQL type or REST suffix', () {
+  test('detects bots by GraphQL type, suffix, or known bot login', () {
     expect(isBotAccount('gemini-code-assist', 'Bot'), isTrue);
     expect(isBotAccount('dependabot[bot]', null), isTrue);
+    expect(isBotAccount('fluttergithubbot', 'User'), isTrue);
+    expect(isBotAccount('flutteractionsbot', 'User'), isTrue);
     expect(isBotAccount('matt561', 'User'), isFalse);
     expect(isBotAccount('reidbaker-agent', 'User'), isFalse);
   });

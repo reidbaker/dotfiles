@@ -1,43 +1,9 @@
-import 'dart:convert';
 import 'dart:io';
 
+import '../github_cli.dart' show ghGraphql;
+import '../process_runner.dart';
 import 'models/pr_item.dart';
 import 'models/triage_config.dart';
-
-typedef CommandRunner = Future<ProcessResult> Function(
-  String executable,
-  List<String> arguments,
-);
-
-/// Default process runner, extracted so tests can inject a fake.
-Future<ProcessResult> defaultCommandRunner(
-  String executable,
-  List<String> arguments,
-) => Process.run(executable, arguments);
-
-/// Whether a GitHub account is a bot, from its login and its type (REST
-/// `type` or GraphQL `__typename`). GraphQL bot logins have no `[bot]`
-/// suffix, so the type is the reliable signal there.
-bool isBotAccount(String login, String? typeName) =>
-    typeName == 'Bot' || login.endsWith('[bot]');
-
-/// The `login` of a GitHub user object. A deleted account has no user object;
-/// GitHub shows it as `ghost`.
-String loginOf(Object? user) =>
-    (user is Map ? user['login'] as String? : null) ?? 'ghost';
-
-/// Runs `gh` with [args] through [runner] and decodes its JSON output.
-/// Throws [FormatException] when `gh` exits non-zero.
-Future<Object?> ghJson(CommandRunner runner, List<String> args) async {
-  final res = await runner('gh', args);
-  if (res.exitCode != 0) {
-    throw FormatException(
-      '`gh ${args.take(3).join(' ')}` exited ${res.exitCode}: '
-      '${res.stderr.toString().trim()}',
-    );
-  }
-  return jsonDecode(res.stdout.toString());
-}
 
 /// Identifies a single pull request by repository (`owner/name`) and number.
 class PrSpec {
@@ -78,10 +44,9 @@ class PrSearchResult {
 }
 
 class GitHubPrFetcher {
-  GitHubPrFetcher({CommandRunner? runner})
-    : _runner = runner ?? defaultCommandRunner;
+  GitHubPrFetcher({ProcessRunner? runner}) : _runner = runner ?? Process.run;
 
-  final CommandRunner _runner;
+  final ProcessRunner _runner;
 
   /// Fetches the authenticated GitHub username.
   Future<String?> getCurrentUser() async {
@@ -202,14 +167,7 @@ class GitHubPrFetcher {
     if (fields.isEmpty) return const {};
 
     try {
-      final res = await _runner('gh', [
-        'api',
-        'graphql',
-        '-f',
-        'query={${fields.join(' ')}}',
-      ]);
-      if (res.exitCode != 0) return const {};
-      final data = jsonDecode(res.stdout.toString()) as Map<String, dynamic>;
+      final data = await ghGraphql(_runner, '{${fields.join(' ')}}');
       final payload = data['data'];
       if (payload is! Map) return const {};
 
@@ -273,59 +231,24 @@ class GitHubPrFetcher {
     int limit = 50,
   }) async {
     final effectiveLimit = limit.clamp(1, kMaxSearchPageSize);
-    final res = await _runner('gh', [
-      'api',
-      'graphql',
-      '-f',
-      'query=$_searchQueryDocument',
-      '-F',
-      'searchQuery=$searchQuery',
-      '-F',
-      'limit=$effectiveLimit',
-    ]);
-
-    if (res.exitCode != 0) {
-      throw ProcessException(
-        'gh',
-        ['api', 'graphql'],
-        'Failed to query GitHub GraphQL for "$searchQuery": ${res.stderr}',
-        res.exitCode,
-      );
-    }
-
-    final rawJson = res.stdout.toString();
-    final Map<String, dynamic> data;
-    try {
-      data = jsonDecode(rawJson) as Map<String, dynamic>;
-    } on FormatException catch (e) {
-      throw FormatException(
-        'GitHub returned non-JSON for "$searchQuery": ${e.message}',
-      );
-    }
-
-    // `gh` exits non-zero on GraphQL errors today, but that is undocumented
-    // behaviour; checking the payload makes the contract explicit.
-    if (data['errors'] case final List errors when errors.isNotEmpty) {
-      final messages = errors
-          .map((e) => (e is Map ? e['message'] : e).toString())
-          .join('; ');
-      throw FormatException(
-        'GitHub GraphQL errors for "$searchQuery": $messages',
-      );
-    }
+    final data = await ghGraphql(
+      _runner,
+      _searchQueryDocument,
+      variables: {'searchQuery': searchQuery, 'limit': effectiveLimit},
+    );
 
     final search = data['data']?['search'];
     if (search is! Map) {
       throw FormatException(
         'Unexpected GraphQL response shape for "$searchQuery". '
-        'Expected data.search, got: ${_preview(rawJson)}',
+        'Expected data.search, got: ${_preview('$data')}',
       );
     }
     final nodes = search['nodes'];
     if (nodes is! List) {
       throw FormatException(
         'Unexpected GraphQL response shape for "$searchQuery". '
-        'Expected data.search.nodes to be a list, got: ${_preview(rawJson)}',
+        'Expected data.search.nodes to be a list, got: ${_preview('$data')}',
       );
     }
 
