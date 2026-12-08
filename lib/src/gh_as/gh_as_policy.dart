@@ -134,7 +134,8 @@ enum WriteAction {
   addSelfReviewer(
     'add-self-reviewer',
     'PR number',
-    'add <login> as a reviewer when asked by the user',
+    'add <login> as a reviewer on a PR you own (for example when opening a '
+        'draft PR where the agent account hits RequestReviewsByLogin)',
   ),
   approveForkRuns(
     'approve-fork-runs',
