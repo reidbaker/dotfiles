@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dotfiles/src/iterm_sessions/live_tabs.dart'
@@ -86,10 +87,13 @@ late Set<String> foreignLocks;
 SessionManager managerFor(
   Future<ProcessResult> Function(String, List<String>) runner, {
   int selfPid = 99999,
+  MemoryFileSystem? fileSystem,
+  String? homeDir,
 }) => SessionManager(
-  fs: fs,
+  fs: fileSystem ?? fs,
   manifestPath: manifestPath,
   historyPath: historyPath,
+  homeDir: homeDir ?? home,
   runner: runner,
   clock: () => now,
   selfPid: selfPid,
@@ -111,6 +115,8 @@ void main() {
   _restoreTests();
   _snapshotTests();
   _watchAndCliTests();
+  _stateReaderTests();
+  _snapshotIoTests();
 }
 
 void _parsingTests() {
@@ -1059,3 +1065,287 @@ void _watchAndCliTests() {
 
 /// How long the plain `jetski` in tab 5 has run (`ps` etime `13:01`).
 const _plainAge = Duration(minutes: 13, seconds: 1);
+
+const _sampleColorSessionXml = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>\$objects</key>
+  <array>
+    <string>\$null</string>
+    <dict>
+      <key>NS.keys</key>
+      <array>
+        <dict><key>CF\$UID</key><integer>2</integer></dict>
+        <dict><key>CF\$UID</key><integer>3</integer></dict>
+      </array>
+      <key>NS.objects</key>
+      <array>
+        <dict><key>CF\$UID</key><integer>4</integer></dict>
+        <dict><key>CF\$UID</key><integer>5</integer></dict>
+      </array>
+    </dict>
+    <string>TTY</string>
+    <string>Bookmark</string>
+    <string>/dev/ttys002</string>
+    <dict>
+      <key>NS.keys</key>
+      <array>
+        <dict><key>CF\$UID</key><integer>6</integer></dict>
+        <dict><key>CF\$UID</key><integer>7</integer></dict>
+      </array>
+      <key>NS.objects</key>
+      <array>
+        <dict><key>CF\$UID</key><integer>8</integer></dict>
+        <dict><key>CF\$UID</key><integer>9</integer></dict>
+      </array>
+    </dict>
+    <string>Use Tab Color</string>
+    <string>Tab Color</string>
+    <true/>
+    <dict>
+      <key>NS.keys</key>
+      <array>
+        <dict><key>CF\$UID</key><integer>10</integer></dict>
+        <dict><key>CF\$UID</key><integer>11</integer></dict>
+        <dict><key>CF\$UID</key><integer>12</integer></dict>
+      </array>
+      <key>NS.objects</key>
+      <array>
+        <dict><key>CF\$UID</key><integer>13</integer></dict>
+        <dict><key>CF\$UID</key><integer>14</integer></dict>
+        <dict><key>CF\$UID</key><integer>15</integer></dict>
+      </array>
+    </dict>
+    <string>Red Component</string>
+    <string>Green Component</string>
+    <string>Blue Component</string>
+    <real>0.2</real>
+    <real>0.4</real>
+    <real>0.6</real>
+  </array>
+</dict>
+</plist>
+''';
+
+(MemoryFileSystem, Map<String, int>) _countingMemoryFs() {
+  final readCounts = <String, int>{};
+  final counted = MemoryFileSystem(
+    opHandle: (path, op) {
+      if (op == FileSystemOp.read) {
+        readCounts.update(path, (n) => n + 1, ifAbsent: () => 1);
+      }
+    },
+  );
+  return (counted, readCounts);
+}
+
+Future<ProcessResult> _sqliteHexRunner(
+  String exe,
+  List<String> args,
+  Future<ProcessResult> Function(String plistPath) onPlutil,
+) {
+  if (exe == 'sqlite3') {
+    return Future.value(ProcessResult(0, 0, '62706c697374\n', ''));
+  }
+  expect(exe, 'plutil');
+  return onPlutil(args[2]);
+}
+
+void _stateReaderTests() {
+  group('readItermSavedTabColors', () {
+    test(
+      'decodes hex bytes into a temp dir, runs plutil, and cleans up',
+      () async {
+        List<int>? writtenBytes;
+        String? tempDirPath;
+
+        final colors = await readItermSavedTabColors(
+          sqlitePath: '/db/state.sqlite',
+          fs: fs,
+          runner: (exe, args) => _sqliteHexRunner(exe, args, (plistPath) async {
+            final plistFile = fs.file(plistPath);
+            writtenBytes = plistFile.readAsBytesSync();
+            tempDirPath = plistFile.parent.path;
+            return ProcessResult(0, 0, _sampleColorSessionXml, '');
+          }),
+        );
+
+        expect(writtenBytes, utf8.encode('bplist'));
+        expect(colors, {'/dev/ttys002': const RgbColor(51, 102, 153)});
+        expect(fs.directory(tempDirPath!).existsSync(), isFalse);
+      },
+    );
+
+    test('cleans up temp dir when plutil fails or throws', () async {
+      final seenDirs = <String>[];
+
+      final failed = await readItermSavedTabColors(
+        sqlitePath: '/db/state.sqlite',
+        fs: fs,
+        runner: (exe, args) => _sqliteHexRunner(exe, args, (plistPath) async {
+          seenDirs.add(fs.file(plistPath).parent.path);
+          return ProcessResult(0, 1, '', 'bad plist');
+        }),
+      );
+      expect(failed, isEmpty);
+      expect(fs.directory(seenDirs.single).existsSync(), isFalse);
+
+      await expectLater(
+        readItermSavedTabColors(
+          sqlitePath: '/db/state.sqlite',
+          fs: fs,
+          runner: (exe, args) => _sqliteHexRunner(exe, args, (plistPath) async {
+            seenDirs.add(fs.file(plistPath).parent.path);
+            throw StateError('plutil crashed');
+          }),
+        ),
+        throwsStateError,
+      );
+      expect(fs.directory(seenDirs.last).existsSync(), isFalse);
+    });
+  });
+}
+
+void _snapshotIoTests() {
+  group('snapshot I/O and injected homeDir', () {
+    test(
+      'skips manifest and history reads when no live jetski tab exists',
+      () async {
+        final (countingFs, readCounts) = _countingMemoryFs();
+        countingFs.file(historyPath)
+          ..createSync(recursive: true)
+          ..writeAsStringSync(historyLine(cidFlutter, flutterWork, now));
+        managerFor(
+          noopRunner,
+          fileSystem: countingFs,
+        ).saveManifest(realManifest());
+        readCounts.clear();
+
+        final saved = await managerFor(
+          FakeMac(rebootedTabs()).run,
+          fileSystem: countingFs,
+        ).snapshot();
+
+        expect(saved, isEmpty);
+        expect(readCounts[historyPath], isNull);
+        expect(readCounts[manifestPath], isNull);
+      },
+    );
+
+    test(
+      'snapshot(historyFallback: true) parses history and manifest once',
+      () async {
+        final (countingFs, readCounts) = _countingMemoryFs();
+        final stale = now.subtract(const Duration(days: 5));
+        countingFs.file(historyPath)
+          ..createSync(recursive: true)
+          ..writeAsStringSync(historyLine(cidFlutter, flutterWork, stale));
+        managerFor(
+          noopRunner,
+          fileSystem: countingFs,
+        ).saveManifest(realManifest());
+        readCounts.clear();
+
+        final emptyFallback = await managerFor(
+          FakeMac([], itermRunning: false).run,
+          fileSystem: countingFs,
+        ).snapshot(historyFallback: true);
+
+        expect(emptyFallback, isEmpty);
+        expect(readCounts[historyPath], 1);
+        expect(readCounts[manifestPath], 1);
+
+        // With a recent conversation, history is still parsed only once.
+        countingFs
+            .file(historyPath)
+            .writeAsStringSync(historyLine(cidFlutter, flutterWork, now));
+        readCounts.clear();
+
+        final recentFallback = await managerFor(
+          FakeMac([], itermRunning: false).run,
+          fileSystem: countingFs,
+        ).snapshot(historyFallback: true);
+
+        expect(recentFallback.map((t) => t.conversationId), [cidFlutter]);
+        expect(readCounts[historyPath], 1);
+      },
+    );
+
+    test(
+      'snapshot reads history.jsonl only once even when a plain jetski runs',
+      () async {
+        final (countingFs, readCounts) = _countingMemoryFs();
+        countingFs.file(historyPath)
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            historyLine(
+              cidScratchPlain,
+              scratch,
+              now.subtract(const Duration(minutes: 10)),
+            ),
+          );
+        readCounts.clear();
+
+        final saved = await managerFor(
+          FakeMac(runningTabs()).run,
+          fileSystem: countingFs,
+        ).snapshot();
+
+        expect(saved.map((t) => t.conversationId), contains(cidScratchPlain));
+        expect(readCounts[historyPath], 1);
+      },
+    );
+
+    test(
+      'uses injected homeDir for default sqlite path and CLI paths',
+      () async {
+        const customHome = '/custom/home';
+        const sqlitePath =
+            '$customHome/Library/Application Support/iTerm2/SavedState/'
+            'restorable-state.sqlite';
+        fs.file(sqlitePath)
+          ..createSync(recursive: true)
+          ..writeAsStringSync('');
+
+        final mac = FakeMac([
+          FakeTab(
+            tty: 'ttys002',
+            cwd: flutterWork,
+            name: 'Flutter Mayor',
+            jetskiArgs: '--conversation=$cidFlutter',
+          ),
+        ]);
+        String? queriedSqlite;
+        final saved = await managerFor((exe, args) async {
+          return switch (exe) {
+            'sqlite3' => () {
+              queriedSqlite = args.first;
+              return ProcessResult(0, 0, '62706c697374\n', '');
+            }(),
+            'plutil' => ProcessResult(0, 0, _sampleColorSessionXml, ''),
+            _ => await mac.run(exe, args),
+          };
+        }, homeDir: customHome).snapshot();
+
+        expect(queriedSqlite, sqlitePath);
+        expect(saved.single.rgb, const RgbColor(51, 102, 153));
+
+        final out = StringBuffer();
+        final code = await runJetskiTabsCli(
+          const ['list'],
+          fs: fs,
+          homeDir: customHome,
+          runner: noopRunner,
+          out: out,
+          err: StringBuffer(),
+        );
+        expect(code, 0);
+        expect(
+          out.toString(),
+          contains('$customHome/.config/jetski-tabs.json'),
+        );
+      },
+    );
+  });
+}

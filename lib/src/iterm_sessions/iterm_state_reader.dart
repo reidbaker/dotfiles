@@ -1,7 +1,7 @@
-import 'dart:io';
-
 import 'package:dotfiles/src/iterm_sessions/models.dart';
 import 'package:dotfiles/src/process_runner.dart';
+import 'package:file/file.dart';
+import 'package:file/local.dart';
 
 /// Session TTY and custom RGB tab color extracted from iTerm2's SavedState.
 class SavedSessionColor {
@@ -176,6 +176,7 @@ Object? _deref(List<Object?> objects, Object? val, Set<int> visited) =>
 Future<Map<String, RgbColor>> readItermSavedTabColors({
   required String sqlitePath,
   required ProcessRunner runner,
+  FileSystem fs = const LocalFileSystem(),
 }) async {
   final res = await runner('sqlite3', [
     sqlitePath,
@@ -187,7 +188,7 @@ Future<Map<String, RgbColor>> readItermSavedTabColors({
   for (final hexLine in (res.stdout as String).split('\n')) {
     final trimmed = hexLine.trim();
     if (trimmed.isEmpty) continue;
-    final color = await _decodeHexSession(trimmed, runner);
+    final color = await _decodeHexSession(trimmed, runner, fs);
     if (color?.rgb != null) colors[color!.tty] = color.rgb!;
   }
   return colors;
@@ -196,23 +197,23 @@ Future<Map<String, RgbColor>> readItermSavedTabColors({
 Future<SavedSessionColor?> _decodeHexSession(
   String hexData,
   ProcessRunner runner,
+  FileSystem fs,
 ) async {
-  final tmp = File(
-    '${Directory.systemTemp.path}/iterm_sess_${DateTime.now().microsecondsSinceEpoch}.bplist',
-  );
+  final tmpDir = fs.systemTempDirectory.createTempSync('jtabs_plist_');
   try {
-    await tmp.writeAsBytes(_hexToBytes(hexData));
+    final tmpFile = tmpDir.childFile('session.bplist');
+    await tmpFile.writeAsBytes(_hexToBytes(hexData));
     final xmlRes = await runner('plutil', [
       '-convert',
       'xml1',
-      tmp.path,
+      tmpFile.path,
       '-o',
       '-',
     ]);
     if (xmlRes.exitCode != 0) return null;
     return parseSavedSessionXml(xmlRes.stdout as String);
   } finally {
-    if (tmp.existsSync()) tmp.deleteSync();
+    if (tmpDir.existsSync()) tmpDir.deleteSync(recursive: true);
   }
 }
 
