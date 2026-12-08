@@ -13,4 +13,7 @@
 #   approve-fork-runs    <owner/repo> <head SHA>
 #
 # Anything else is refused. See bin/gh_as.
+if [[ $# -eq 1 && ("$1" == "--help" || "$1" == "-h") ]]; then
+  exec dart "$(dirname "${BASH_SOURCE[0]}")/gh_as_policy.dart" write-help
+fi
 exec "$(dirname "${BASH_SOURCE[0]}")/gh_as" write "$@"

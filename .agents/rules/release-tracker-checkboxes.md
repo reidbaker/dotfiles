@@ -1,5 +1,6 @@
 ---
-trigger: always_on
+trigger: model_decision
+description: "Use when checking off or updating items on Flutter release tracker issues."
 ---
 
 # Release Tracker Checkbox Updates

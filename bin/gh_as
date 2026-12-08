@@ -11,6 +11,14 @@
 set -euo pipefail
 { set +x; } 2>/dev/null # Never trace the token, even under bash -x.
 
+case "${1:-}" in
+  read|write) ;;
+  *)
+    echo "usage: gh_as <read|write> <login> ..." >&2
+    exit 64
+    ;;
+esac
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 plan="$(dart "$root/bin/gh_as_policy.dart" "$@")"
 [[ -n "$plan" ]] || exit 0

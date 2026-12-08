@@ -22,6 +22,12 @@ Chrome with AppleScript.
 
 Re-run only once per failure, and never while a retry is pending.
 
+Common flaky or unrelated failures that qualify for one automatic re-run
+(especially on bot-authored release PRs such as `flutteractionsbot`,
+`reidbaker-agent`, and autorollers): `INFRA_FAILURE`, missing prebuilt engine
+artifacts while `flutter_release_builder` is still uploading, unrelated shards,
+labels added after the build started, or known branch-wide flakes.
+
 ```bash
 gh pr checks <pr> -R flutter/<repo>
 bb ls -predicate '{"tags":[{"key":"buildset","value":"sha/git/<sha>"}]}' -json \
@@ -31,6 +37,13 @@ bb ls -predicate '{"tags":[{"key":"buildset","value":"sha/git/<sha>"}]}' -json \
 Stop if the `bb ls` command prints anything for the failed builder: a retry is
 already in flight. Stop if the failure looks real, or if this failure was
 already re-run once. In those cases, read the logs and report to the user.
+
+### Postsubmit non-blocking tasks
+
+On the Flutter Postsubmit Dashboard (`get-status` API), tasks with
+`"IsFlaky": true` or `"IsBringup": true` (shown with the flaky/bringup
+indicator at the top of the column UI) are non-blocking (`bringup: true` in
+`.ci.yaml`) and do **not** need to be re-run for release validation.
 
 ## 2. Run
 
@@ -59,8 +72,17 @@ flutter command to release the startup lock` line is harmless.
 After exit 0, run the `bb ls` command again within a minute or two. The failed
 builders should show `SCHEDULED` or `STARTED`.
 
-## 4. Report
+## 4. Report and restore `autosubmit`
 
 Tell the user which checks you re-ran, why they look flaky or unrelated (link
 the failing build), and the click result. If the retry fails again, do not run
 the script a second time. Read the new logs and report.
+
+When an already-`APPROVED` PR had `autosubmit` stripped by `auto-submit[bot]`
+solely because of that flaky/unrelated failure, automatically re-add
+`autosubmit` as `reidbaker` once `Dashboard Checks` and `Merge Queue Guard`
+turn `SUCCESS` (do not ask first):
+
+```bash
+~/devconfig/bin/gh_write_as reidbaker add-autosubmit-label flutter/<repo> <pr>
+```

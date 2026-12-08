@@ -1,5 +1,6 @@
 ---
-trigger: always_on
+trigger: model_decision
+description: "Use on macOS whenever starting or stopping caffeinate or any keep-awake process for unattended work."
 ---
 
 # Keep-awake processes (macOS)

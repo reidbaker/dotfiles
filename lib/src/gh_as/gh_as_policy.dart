@@ -105,29 +105,62 @@ int _checkReadFlag(List<String> args, int i) {
 
 /// The write actions `bin/gh_write_as` accepts.
 enum WriteAction {
-  addCicdLabel('add-cicd-label', 'PR number'),
-  addAutosubmitLabel('add-autosubmit-label', 'PR number'),
-  addCpStableLabel('add-cp-stable-label', 'PR number'),
-  addCpBetaLabel('add-cp-beta-label', 'PR number'),
-  addCpReviewLabel('add-cp-review-label', 'PR number'),
-  commentGcbrun('comment-gcbrun', 'PR number'),
-  addSelfReviewer('add-self-reviewer', 'PR number'),
-  approveForkRuns('approve-fork-runs', 'head SHA');
+  addCicdLabel('add-cicd-label', 'PR number', 'add the CICD label'),
+  addAutosubmitLabel(
+    'add-autosubmit-label',
+    'PR number',
+    're-add autosubmit (for example after a flaky failure)',
+  ),
+  addCpStableLabel(
+    'add-cp-stable-label',
+    'PR number',
+    'mark a merged PR for a requested stable cherry-pick',
+  ),
+  addCpBetaLabel(
+    'add-cp-beta-label',
+    'PR number',
+    'mark a merged PR for a requested beta cherry-pick',
+  ),
+  addCpReviewLabel(
+    'add-cp-review-label',
+    'PR number',
+    'mark a cherry-pick PR for review',
+  ),
+  commentGcbrun(
+    'comment-gcbrun',
+    'PR number',
+    'comment /gcbrun to start Cloud Build checks waiting on a collaborator',
+  ),
+  addSelfReviewer(
+    'add-self-reviewer',
+    'PR number',
+    'add <login> as a reviewer when asked by the user',
+  ),
+  approveForkRuns(
+    'approve-fork-runs',
+    'head SHA',
+    'approve fork Actions runs (run proactively after every push to a fork PR '
+        'you own, including flutter/flutter, flutter/website, and '
+        'flutter/cocoon)',
+  );
 
-  const WriteAction(this.command, this.target);
+  const WriteAction(this.command, this.target, this.when);
 
   /// The action name on the command line.
   final String command;
 
   /// What the argument after the repository names.
   final String target;
+
+  /// When this action is allowed without asking.
+  final String when;
 }
 
-/// Usage of `bin/gh_write_as`, listing every action.
+/// Usage of `bin/gh_write_as`, listing every action and when it applies.
 String get writeUsage => [
   'usage: gh_write_as <login> <action> <owner/repo> <target>',
   for (final a in WriteAction.values)
-    '  ${a.command} <owner/repo> <${a.target}>',
+    '  ${a.command} <owner/repo> <${a.target}>  ${a.when}',
 ].join('\n');
 
 /// Turns the arguments of `bin/gh_write_as` into the exact `gh` commands to

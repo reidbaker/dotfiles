@@ -17,6 +17,19 @@ The review rule logs each review pass to `~/.agents/review-log.jsonl`. This skil
 - PR history: `gh pr view`, `gh api repos/<repo>/pulls/<n>/comments`, `/reviews`, `/commits`, and `git log -p` on the merged branch.
 - Conversation transcripts in `~/.gemini/jetski/brain/*/.system_generated/logs/transcript.jsonl`: the user's messages, for undo or rework requests that no agent logged.
 
+## Log schema (`~/.agents/review-log.jsonl`)
+
+Append one JSON object per line (create the file if missing). Never put secrets or internal hostnames in the log.
+
+- After applying a review pass:
+  `{"event":"review","date":"<ISO date>","repo":"<owner/repo>","pr":<n>,"skill":"persona-review|adversarial-review","reviewed_sha":"<sha reviewed>","fix_shas":["<commits that applied findings>"],"findings":<n>,"applied":<n>,"declined":<n>,"summary":"<one line per applied finding>"}`
+- When the user asks to undo or rework something a review finding caused:
+  `{"event":"undo","date":"...","repo":"...","pr":<n>,"skill":"...","finding":"<the finding>","user_words":"<the user's request, quoted>","summary":"<what you undid>"}`
+- When calling a PR ready for the user:
+  `{"event":"ready","date":"...","repo":"...","pr":<n>,"sha":"<head sha>"}`
+- Written by this audit (step 7):
+  `{"event":"assessment","date":"...","repo":"...","pr":<n>,"skill":"...","kept":{"high":n,"medium":n,"low":n},"corrected":{...},"undone":{...},"missed":{...},"notes":"<one line>"}`
+
 ## Steps
 
 1. Pick the PRs: every PR in the log that merged or closed since the last audit. Fan out one low-effort subagent per PR within the quota rule.

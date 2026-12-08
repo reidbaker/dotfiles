@@ -438,6 +438,30 @@ void _wrapperTests() {
       ]);
     });
 
+    test('gh_write_as --help prints every action without reading any '
+        'token', () async {
+      for (final flag in ['--help', '-h']) {
+        final res = await run('gh_write_as', [flag]);
+        expect(res.exitCode, 0, reason: '${res.stderr}');
+        expectNoToken(dir, res);
+        _expectAllWriteActions('${res.stdout}');
+      }
+      expect(fakeGhCalls(dir), isEmpty);
+    });
+
+    test('gh_as write --help and write-help are refused without reading any '
+        'token', () async {
+      for (final args in [
+        ['write', '--help'],
+        ['write-help'],
+      ]) {
+        final res = await run('gh_as', args);
+        expect(res.exitCode, kRejectedExitCode, reason: '$args');
+        expectNoToken(dir, res);
+      }
+      expect(fakeGhCalls(dir), isEmpty);
+    });
+
     test('gh_write_as refuses an unlisted action before reading any '
         'token', () async {
       final res = await run('gh_write_as', ['reidbaker', 'merge', 'o/r', '7']);
@@ -460,6 +484,13 @@ void _wrapperTests() {
       expect(fakeGhCalls(dir), [startsWith('token=no auth token')]);
     });
   }, testOn: 'posix');
+}
+
+void _expectAllWriteActions(String output) {
+  for (final action in WriteAction.values) {
+    expect(output, contains(action.command));
+    expect(output, contains(action.when));
+  }
 }
 
 void _liveTests() {

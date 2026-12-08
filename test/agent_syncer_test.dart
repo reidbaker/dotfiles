@@ -267,16 +267,16 @@ void main() {
       fs
           .file('$dotfilesDir/.agents/rules/secret-hygiene.md')
           .writeAsStringSync('# all rule\n');
-      fs
-          .file('$dotfilesDir/.agents/rules/rules_config.json')
-          .writeAsStringSync('''
+      fs.file('$dotfilesDir/.agents/rules/rules_config.json').writeAsStringSync(
+        '''
 {
   "rules": [
     {"name": "keep-awake.md", "machines": ["mac"]},
     "secret-hygiene.md"
   ]
 }
-''');
+''',
+      );
 
       // Foreign link managed outside dotfiles must never be removed.
       fs.directory('$homeDir/.agents/skills').createSync(recursive: true);
@@ -285,9 +285,8 @@ void main() {
           .createSync('/some/external/path');
 
       // First sync as mac:
-      createSyncer(
-        machineSelector: const MachineSelector(activeTags: {'mac'}),
-      ).syncAll();
+      createSyncer(machineSelector: const MachineSelector(activeTags: {'mac'}))
+          .syncAll();
 
       expect(userSkillLink('mac-only-skill').existsSync(), isTrue);
       expect(userSkillLink('cloudtop-only-skill').existsSync(), isFalse);
@@ -320,7 +319,10 @@ void main() {
     });
 
     test('links external skill roots with ~ expansion', () {
-      createSkillFile('$homeDir/ai-team/skills/persona-review', 'persona-review');
+      createSkillFile(
+        '$homeDir/ai-team/skills/persona-review',
+        'persona-review',
+      );
       fs
           .file('$homeDir/ai-team/skills/skills_config.json')
           .writeAsStringSync('{"skills": ["persona-review"]}');
@@ -331,6 +333,46 @@ void main() {
       expectSymlink(
         userSkillLink('persona-review'),
         '$homeDir/ai-team/skills/persona-review',
+      );
+    });
+
+    test('prunes dangling symlinks for deleted rules while keeping foreign '
+        'links', () {
+      fs.directory('$dotfilesDir/.agents/rules').createSync(recursive: true);
+      fs.file('$dotfilesDir/.agents/rules/keep.md').writeAsStringSync('# keep');
+      fs.file('$dotfilesDir/.agents/rules/gone.md').writeAsStringSync('# gone');
+      fs.directory('$homeDir/foreign').createSync(recursive: true);
+      fs.file('$homeDir/foreign/other.md').writeAsStringSync('# foreign');
+      fs.directory('$homeDir/.gemini/config/rules').createSync(recursive: true);
+      fs
+          .link('$homeDir/.gemini/config/rules/other.md')
+          .createSync('$homeDir/foreign/other.md');
+
+      createSyncer().syncRules();
+      expect(
+        fs.link('$homeDir/.gemini/config/rules/gone.md').existsSync(),
+        isTrue,
+      );
+
+      // Delete the source rule and re-sync: dangling link must be removed,
+      // while keep.md and the foreign symlink stay intact.
+      fs.file('$dotfilesDir/.agents/rules/gone.md').deleteSync();
+      createSyncer().syncRules();
+
+      expect(
+        fs.typeSync(
+          '$homeDir/.gemini/config/rules/gone.md',
+          followLinks: false,
+        ),
+        FileSystemEntityType.notFound,
+      );
+      expect(
+        fs.link('$homeDir/.gemini/config/rules/keep.md').existsSync(),
+        isTrue,
+      );
+      expect(
+        fs.link('$homeDir/.gemini/config/rules/other.md').existsSync(),
+        isTrue,
       );
     });
   });
