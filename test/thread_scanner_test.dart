@@ -277,6 +277,32 @@ void mergedFollowUpTests() {
       );
     });
 
+    test('does not reuse stale or failed link lookups across scans', () async {
+      final links = <String, Map<String, Object?>>{};
+      final gh = mergedWithReply('Fixed in #130.', links: links);
+      final scanner = ThreadScanner(runner: gh.call, clock: () => kNow);
+      const opts = ThreadScanOptions(repo: kRepo, agent: 'reidbaker-agent');
+
+      // First scan fails on missing #130.
+      final first = await scanner.scan(opts);
+      expect(first.failures, isNotEmpty);
+
+      // Second scan sees #130 open (rejected future was not cached).
+      links['$kRepo#130'] = prLink('open');
+      final second = await scanner.scan(opts);
+      expect(second.failures, isEmpty);
+      expect(
+        second.merged.single.items.single.reason,
+        'follow-up #130 still open',
+      );
+
+      // Third scan sees #130 merged (stale open result was not cached).
+      links['$kRepo#130'] = prLink('closed', merged: true);
+      final third = await scanner.scan(opts);
+      expect(third.failures, isEmpty);
+      expect(third.merged.single.items, isEmpty);
+    });
+
     test('treats an agent reply before the merge as answered', () async {
       final gh = mergedWithReply('Done.', mergedAt: '2026-10-22T15:00:00Z');
       expect(await reasons(gh), isEmpty);

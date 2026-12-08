@@ -71,12 +71,12 @@ rule.
    `non_pr_checks` does not qualify; see tier 2.
    * *Action*: `[Action: Merge]`
 2. **Waiting on CI/CD Task / Action Required**: An author action is needed
-   before CI can run or finish, or the PR is held by repository state. Four
+   before CI can run or finish, or the PR is held by repository state. Three
    causes: the repository gates presubmits behind a trigger label (see
    `presubmit_triggers`) and no checks have run; a `cicd_blocked_labels`
-   label is applied; a check run needs manual approval; or the PR is
-   approved, mergeable and has no unresolved threads, but the only red checks
-   are `non_pr_checks` (the merge waits for the tree). Never fires on drafts.
+   label is applied; or the PR is approved, mergeable and has no unresolved
+   threads, but the only red checks are `non_pr_checks` (the merge waits for
+   the tree). Never fires on drafts.
    * *Action*: `[Action: Unblock CI/CD task / Trigger CI]`, or
      `[Action: Waiting for tree to go green / freeze to resolve]` for the
      label and repository-state causes.

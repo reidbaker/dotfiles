@@ -2107,11 +2107,16 @@ agent_accounts: []
         final runner = _RecordingRunner(
           response: '{"errors":[{"message":"Bad credentials"}]}',
         );
-        expect(
-          () =>
-              GitHubPrFetcher(runner: runner.call)
-                  .fetchAuthored(authors: ['reidbaker'], limit: 10),
-          throwsA(isA<Exception>()),
+        await expectLater(
+          GitHubPrFetcher(runner: runner.call)
+              .fetchAuthored(authors: ['reidbaker'], limit: 10),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              allOf(contains('Bad credentials'), contains('author:reidbaker')),
+            ),
+          ),
         );
       },
     );
@@ -2149,6 +2154,32 @@ agent_accounts: []
       await GitHubPrFetcher(runner: runner.call)
           .fetchSpecificPrs([PrSpec.parse('flutter/flutter#193693')]);
       expect(runner.queries, ['searchQuery=repo:flutter/flutter is:pr 193693']);
+    });
+  });
+
+  group('Tier ranks', () {
+    test('ReviewQueueTier preserves canonical priority order and ranks', () {
+      expect(ReviewQueueTier.values.map((t) => t.name).toList(), [
+        'reReviewReady',
+        'explicitlyAsked',
+        'teamReviewRequest',
+        'cleanExternalPr',
+        'waitingOnAuthor',
+        'draftReview',
+        'coReviewerStalled',
+        'blockedExternalPr',
+        'nonPrimaryRepoReview',
+        'forkOrPocReview',
+        'other',
+        'teamOnlyRequest',
+      ]);
+      expect(ReviewQueueTier.reReviewReady.rank, 1);
+      expect(ReviewQueueTier.teamOnlyRequest.rank, 12);
+      expect(MyWorkTier.byName('readytomerge'), MyWorkTier.readyToMerge);
+      expect(
+        ReviewQueueTier.byName('TEAMONLYREQUEST'),
+        ReviewQueueTier.teamOnlyRequest,
+      );
     });
   });
 }

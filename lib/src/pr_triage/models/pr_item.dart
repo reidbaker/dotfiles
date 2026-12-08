@@ -274,9 +274,36 @@ class PrItem {
   final List<PrComment> recentComments;
 
   bool get isApproved => reviewDecision == 'APPROVED';
-  bool get isChangesRequested => reviewDecision == 'CHANGES_REQUESTED';
-  bool get hasFailingCi => ciStatus == CiStatus.failing;
-  bool get hasPassingCi => ciStatus == CiStatus.passing;
+
+  /// Returns a copy of this PR with [mergeable] updated.
+  PrItem withMergeable(String mergeable) => PrItem(
+    number: number,
+    title: title,
+    url: url,
+    repo: repo,
+    author: author,
+    isDraft: isDraft,
+    mergeable: mergeable,
+    reviewDecision: reviewDecision,
+    ciStatus: ciStatus,
+    totalCheckCount: totalCheckCount,
+    failingChecks: failingChecks,
+    unresolvedReviewThreads: unresolvedReviewThreads,
+    totalReviewThreads: totalReviewThreads,
+    unresolvedThreadsExact: unresolvedThreadsExact,
+    unresolvedThreadParticipants: unresolvedThreadParticipants,
+    labels: labels,
+    updatedAt: updatedAt,
+    createdAt: createdAt,
+    headCommitDate: headCommitDate,
+    lastReviewRequestedAt: lastReviewRequestedAt,
+    latestReviews: latestReviews,
+    allReviews: allReviews,
+    requestedReviewers: requestedReviewers,
+    requestedTeams: requestedTeams,
+    assignedReviewers: assignedReviewers,
+    recentComments: recentComments,
+  );
 
   /// Unresolved threads, minus those where every commenter matches [isMine].
   ///
@@ -481,10 +508,8 @@ class PrItem {
     final failing = <String>[];
     for (final ctx in contexts) {
       if (ctx is Map) {
-        final state = (ctx['conclusion'] ?? ctx['state'])
-            ?.toString()
-            .toUpperCase();
-        if (_isFailingCheckState(state)) {
+        final state = (ctx['conclusion'] ?? ctx['state'])?.toString();
+        if (CiStatus.fromString(state) == CiStatus.failing) {
           final name = (ctx['name'] ?? ctx['context'] ?? '').toString().trim();
           if (name.isNotEmpty) failing.add(name);
         }
@@ -493,41 +518,32 @@ class PrItem {
     return failing;
   }
 
-  static bool _isFailingCheckState(String? state) {
-    return state == 'FAILURE' ||
-        state == 'FAILED' ||
-        state == 'ERROR' ||
-        state == 'TIMED_OUT' ||
-        state == 'ACTION_REQUIRED';
-  }
-
   /// Extracts user logins, transparently unwrapping GitHub's
   /// `reviewRequests { nodes { requestedReviewer { login } } }` shape.
-  static List<String> _extractStringList(dynamic list) {
-    final nodes = _nodesOf(list);
-    if (nodes == null) return const [];
-    return nodes
-        .map((e) {
-          if (e is! Map) return e.toString().trim();
-          final inner = e['requestedReviewer'] ?? e;
-          if (inner is! Map) return '';
-          return (inner['login'] ?? '').toString().trim();
-        })
-        .where((s) => s.isNotEmpty)
-        .toList();
-  }
+  static List<String> _extractStringList(dynamic list) => _extractReviewerField(
+    list,
+    (inner) => inner['login'],
+    nonMapFallback: (e) => e.toString(),
+  );
 
   /// Extracts team slugs from `reviewRequests`. Flutter routes most reviews
   /// through teams, so dropping these loses the majority of the signal.
-  static List<String> _extractTeamList(dynamic list) {
+  static List<String> _extractTeamList(dynamic list) =>
+      _extractReviewerField(list, (inner) => inner['slug'] ?? inner['name']);
+
+  static List<String> _extractReviewerField(
+    dynamic list,
+    Object? Function(Map<dynamic, dynamic> inner) field, {
+    String Function(Object? element)? nonMapFallback,
+  }) {
     final nodes = _nodesOf(list);
     if (nodes == null) return const [];
     return nodes
         .map((e) {
-          if (e is! Map) return '';
+          if (e is! Map) return (nonMapFallback?.call(e) ?? '').trim();
           final inner = e['requestedReviewer'] ?? e;
           if (inner is! Map) return '';
-          return (inner['slug'] ?? inner['name'] ?? '').toString().trim();
+          return (field(inner) ?? '').toString().trim();
         })
         .where((s) => s.isNotEmpty)
         .toList();

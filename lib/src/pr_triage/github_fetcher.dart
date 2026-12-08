@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import '../github_cli.dart' show ghGraphql;
@@ -157,7 +158,7 @@ class GitHubPrFetcher {
     return [
       for (final item in items)
         if (resolved['${item.repo}#${item.number}'] case final String state)
-          _withMergeable(item, state)
+          item.withMergeable(state)
         else
           item,
     ];
@@ -194,35 +195,6 @@ class GitHubPrFetcher {
     }
   }
 
-  static PrItem _withMergeable(PrItem item, String mergeable) => PrItem(
-    number: item.number,
-    title: item.title,
-    url: item.url,
-    repo: item.repo,
-    author: item.author,
-    isDraft: item.isDraft,
-    mergeable: mergeable,
-    reviewDecision: item.reviewDecision,
-    ciStatus: item.ciStatus,
-    totalCheckCount: item.totalCheckCount,
-    failingChecks: item.failingChecks,
-    unresolvedReviewThreads: item.unresolvedReviewThreads,
-    totalReviewThreads: item.totalReviewThreads,
-    unresolvedThreadsExact: item.unresolvedThreadsExact,
-    unresolvedThreadParticipants: item.unresolvedThreadParticipants,
-    labels: item.labels,
-    updatedAt: item.updatedAt,
-    createdAt: item.createdAt,
-    headCommitDate: item.headCommitDate,
-    lastReviewRequestedAt: item.lastReviewRequestedAt,
-    latestReviews: item.latestReviews,
-    allReviews: item.allReviews,
-    requestedReviewers: item.requestedReviewers,
-    requestedTeams: item.requestedTeams,
-    assignedReviewers: item.assignedReviewers,
-    recentComments: item.recentComments,
-  );
-
   static PrSearchResult _merge(List<PrSearchResult> results) {
     final all = <PrItem>[];
     final seen = <String>{};
@@ -241,24 +213,21 @@ class GitHubPrFetcher {
     int limit = 50,
   }) async {
     final effectiveLimit = limit.clamp(1, kMaxSearchPageSize);
-    final data = await ghGraphql(
-      _runner,
-      _searchQueryDocument,
-      variables: {'searchQuery': searchQuery, 'limit': effectiveLimit},
-    );
+    final data = await _querySearchGraphQL(searchQuery, effectiveLimit);
 
     final search = data['data']?['search'];
     if (search is! Map) {
       throw FormatException(
         'Unexpected GraphQL response shape for "$searchQuery". '
-        'Expected data.search, got: ${_preview('$data')}',
+        'Expected data.search, got: ${_preview(jsonEncode(data))}',
       );
     }
     final nodes = search['nodes'];
     if (nodes is! List) {
       throw FormatException(
         'Unexpected GraphQL response shape for "$searchQuery". '
-        'Expected data.search.nodes to be a list, got: ${_preview('$data')}',
+        'Expected data.search.nodes to be a list, got: '
+        '${_preview(jsonEncode(data))}',
       );
     }
 
@@ -271,6 +240,21 @@ class GitHubPrFetcher {
 
     final issueCount = (search['issueCount'] as int?) ?? prs.length;
     return PrSearchResult(items: prs, truncated: issueCount > nodes.length);
+  }
+
+  Future<Map<String, dynamic>> _querySearchGraphQL(
+    String searchQuery,
+    int limit,
+  ) async {
+    try {
+      return await ghGraphql(
+        _runner,
+        _searchQueryDocument,
+        variables: {'searchQuery': searchQuery, 'limit': limit},
+      );
+    } on FormatException catch (e) {
+      throw FormatException('${e.message} (query: "$searchQuery")');
+    }
   }
 
   static String _preview(String raw) =>

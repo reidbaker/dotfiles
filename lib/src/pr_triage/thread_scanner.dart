@@ -177,10 +177,6 @@ class ThreadScanner {
 
   static const int _maxBody = 300;
 
-  /// Linked PR/issue status lookups, keyed by `owner/repo#N`, shared by
-  /// every PR in a run so each item is fetched once.
-  final Map<String, Future<_LinkStatus>> _linkCache = {};
-
   Future<ThreadScanResult> scan(ThreadScanOptions options) async {
     RangeError.range(options.maxConcurrency, 1, null, 'maxConcurrency');
     final failures = <String>[];
@@ -190,10 +186,12 @@ class ThreadScanner {
     } on Object catch (e) {
       return ThreadScanResult(prs: const [], failures: ['listing PRs: $e']);
     }
+    // Scoped per scan so stale states or rejected futures never leak across runs.
+    final linkCache = <String, Future<_LinkStatus>>{};
     final results = await _runBounded<_PrRef, PrFeedback?>(
       refs,
       options.maxConcurrency,
-      (ref) => _scanPrSafely(ref, options, failures),
+      (ref) => _scanPrSafely(ref, options, failures, linkCache),
     );
     return ThreadScanResult(prs: [...results.nonNulls], failures: failures);
   }
@@ -221,9 +219,10 @@ class ThreadScanner {
     _PrRef ref,
     ThreadScanOptions options,
     List<String> failures,
+    Map<String, Future<_LinkStatus>> linkCache,
   ) async {
     try {
-      return await _scanPr(ref, options);
+      return await _scanPr(ref, options, linkCache);
     } on Object catch (e) {
       failures.add('PR #${ref.number}: $e');
       return null;
@@ -348,9 +347,13 @@ query($owner: String!, $name: String!, $cursor: String) {
   }
 }''';
 
-  Future<PrFeedback> _scanPr(_PrRef ref, ThreadScanOptions options) async {
+  Future<PrFeedback> _scanPr(
+    _PrRef ref,
+    ThreadScanOptions options,
+    Map<String, Future<_LinkStatus>> linkCache,
+  ) async {
     final [threads, reviews, comments] = await Future.wait([
-      _threads(ref, options),
+      _threads(ref, options, linkCache),
       _reviews(ref, options),
       _comments(ref, options),
     ]);
@@ -374,6 +377,7 @@ query($owner: String!, $name: String!, $cursor: String) {
   Future<List<FeedbackItem>> _threads(
     _PrRef ref,
     ThreadScanOptions options,
+    Map<String, Future<_LinkStatus>> linkCache,
   ) async {
     final items = <FeedbackItem>[];
     String? cursor;
@@ -381,7 +385,7 @@ query($owner: String!, $name: String!, $cursor: String) {
       final page = await _threadPage(options.repo, ref.number, cursor);
       final resolved = await Future.wait([
         for (final node in page.nodes)
-          _threadItem(node as Map<String, dynamic>, ref, options),
+          _threadItem(node as Map<String, dynamic>, ref, options, linkCache),
       ]);
       items.addAll(resolved.nonNulls);
       cursor = page.nextCursor;
@@ -393,6 +397,7 @@ query($owner: String!, $name: String!, $cursor: String) {
     Map<String, dynamic> t,
     _PrRef ref,
     ThreadScanOptions o,
+    Map<String, Future<_LinkStatus>> linkCache,
   ) async {
     if (t['isResolved'] == true) return null;
     final comments = (t['comments']?['nodes'] as List?) ?? const [];
@@ -408,7 +413,7 @@ query($owner: String!, $name: String!, $cursor: String) {
       // it; earlier replies were answered on the PR itself.
       final merged = ref.mergedAt;
       if (merged == null || !createdAt.isAfter(merged)) return null;
-      reason = await _followUpGap(body, o.repo);
+      reason = await _followUpGap(body, o.repo, linkCache);
       if (reason == null) return null;
     }
     return FeedbackItem(
@@ -432,7 +437,11 @@ query($owner: String!, $name: String!, $cursor: String) {
 
   /// Returns why the agent's reply on a merged PR does not close the thread,
   /// or null when every linked follow-up is merged (PR) or closed (issue).
-  Future<String?> _followUpGap(String body, String repo) async {
+  Future<String?> _followUpGap(
+    String body,
+    String repo,
+    Map<String, Future<_LinkStatus>> linkCache,
+  ) async {
     final keys = <String>{
       for (final m in _linkPattern.allMatches(body))
         m.group(3) != null
@@ -442,7 +451,7 @@ query($owner: String!, $name: String!, $cursor: String) {
     if (keys.isEmpty) return 'no follow-up linked';
     final statuses = await Future.wait([
       for (final k in keys)
-        _linkCache.putIfAbsent(
+        linkCache.putIfAbsent(
           k,
           () =>
               _lookup(k, k.startsWith('$repo#') ? k.substring(repo.length) : k),
