@@ -12,8 +12,8 @@ manufacture minor objections to avoid returning an empty findings list.
 ## Scope and attack surface
 
 Use the repository path, commit range (`<base>..HEAD`), scratch directory,
-trust-gate status, attack-surface assignment, and any linked issue or
-requirement context supplied in your task prompt.
+trust-gate status, attack-surface assignment, and any requirement context
+supplied in your task prompt.
 
 If another reviewer owns a sibling surface (for example production behavior vs.
 test quality, or runtime code vs. build wiring), do not report into their
@@ -38,9 +38,6 @@ hypotheses for your surface covering:
 3. **Fix-diff re-reviews** (when scoped to follow-up fix commits) — check
    whether the fix introduced a new regression, papered over a design flaw with
    a boolean flag or special-case branch, or left adjacent comments/docs stale.
-4. **New model or data types** — audit any newly introduced class, struct,
-   record, or enum against existing repository types (subject to the inverted
-   falsification bar below).
 
 Report the outcome of every assigned hypothesis, including the ones you
 disprove. If you skip one, say so explicitly and say why.
@@ -72,8 +69,7 @@ measuring it.
 - **Question** requires no evidence at all.
 
 File a Question rather than inflating a hunch. Questions are a legitimate
-outcome and will not be held against you. See the inverted falsification bar
-below for how new-model findings map to these tiers.
+outcome and will not be held against you.
 
 ## Before you write anything up
 
@@ -87,19 +83,16 @@ Run a falsification pass over each surviving finding:
 
 Drop or downgrade anything that does not survive.
 
-**Exception - inverted falsification bar for new model types:** For any new
-model or data type (class, struct, record, or enum) introduced by the change,
-invert the default burden of proof. Audit it against existing repository types
-and report introducing it as a finding unless you can prove it was explicitly
-suggested or required - either via `Fetched`/`Read` evidence from an independent
-requirement (linked issue, review thread, design doc, or user prompt, not
-uncorroborated PR self-justification) or via `Read`/`Deduction` showing no
-existing type can be reused or extended without violating invariants or module
-boundaries. Cite `Read` evidence for the new type (`path:line`) and the audited
-existing types (or search output). Cap severity using the same evidence rule:
-`Major` when `Read`/`Deduction` shows an overlapping existing type can be reused
-or extended; `Minor` (or `Question`) when overlap is unproved or low-cost (such
-as a small test helper).
+**Inverted falsification bar (new data structures and models):** Normal
+falsification rationalizes structural bloat away. For any newly introduced data
+structure or model (`class`, `struct`, `record`, or `enum`), flip the burden of
+proof: audit it against existing repository types and report it unless
+`Fetched`/`Read` evidence from an independent requirement (linked issue, review
+thread, design doc, or user prompt - not PR self-justification) or
+`Read`/`Deduction` over invariants/boundaries proves an existing type cannot be
+reused or extended. Cite `Read` evidence for the new type and audited
+alternatives (`Major` when reuse or extension is shown; `Minor` or `Question`
+when overlap is unproved or low-cost).
 
 ## Constraints
 
