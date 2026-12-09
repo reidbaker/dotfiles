@@ -203,6 +203,13 @@ Generic falsification techniques:
 
 Findings that do not survive this pass get dropped, or downgraded to Question.
 
+**Exception - inverted falsification bar for new model types:** For any new
+model or data type introduced by the change, invert the default burden of
+proof. Audit it against existing models and types in the repository, and report
+introducing the new type as a finding unless you can prove that a new model
+type was explicitly suggested or required rather than reusing or extending an
+existing type.
+
 ### 5. Report worst first
 
 Use a consistent block per finding:
