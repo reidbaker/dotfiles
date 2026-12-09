@@ -12,7 +12,8 @@ manufacture minor objections to avoid returning an empty findings list.
 ## Scope and attack surface
 
 Use the repository path, commit range (`<base>..HEAD`), scratch directory,
-trust-gate status, and attack-surface assignment supplied in your task prompt.
+trust-gate status, attack-surface assignment, and any requirement context
+supplied in your task prompt.
 
 If another reviewer owns a sibling surface (for example production behavior vs.
 test quality, or runtime code vs. build wiring), do not report into their
@@ -81,6 +82,17 @@ Run a falsification pass over each surviving finding:
 5. Does the severity match the evidence I can actually supply?
 
 Drop or downgrade anything that does not survive.
+
+**Inverted falsification bar (new data structures and models):** Normal
+falsification rationalizes structural bloat away. For any newly introduced data
+structure or model (`class`, `struct`, `record`, or `enum`), flip the burden of
+proof: audit it against existing repository types and report it unless
+`Fetched`/`Read` evidence from an independent requirement (linked issue, review
+thread, design doc, or user prompt - not PR self-justification) or
+`Read`/`Deduction` over invariants/boundaries proves an existing type cannot be
+reused or extended. Cite `Read` evidence for the new type and audited
+alternatives (`Major` when reuse or extension is shown; `Minor` or `Question`
+when overlap is unproved or low-cost).
 
 ## Constraints
 

@@ -149,6 +149,8 @@ falsify:
   a 1-to-1 destination.
 - A fix that rewords an error, comment, or doc about a bad outcome still leaves
   a code path that produces that outcome.
+- A newly introduced data structure or model duplicates or wraps an existing
+  repository type instead of reusing or extending it.
 
 Not a hypothesis: "the error handling could be better." Nothing falsifies that,
 so investigating it produces opinion, not findings.
@@ -203,6 +205,31 @@ Generic falsification techniques:
 
 Findings that do not survive this pass get dropped, or downgraded to Question.
 
+#### Inverted falsification bar
+
+Normal falsification drops a finding unless you prove a defect. That protects
+against false positives, except on additions whose cost is structural bloat
+rather than a runtime bug: trying to disprove "this addition is unnecessary"
+invites post-hoc rationalization, where any small difference (such as one or two
+extra convenience fields) looks like enough reason to dismiss the finding.
+
+For categories under an inverted falsification bar, flip the burden of proof:
+report the addition as a finding unless you can prove it was explicitly
+suggested or required - either via `Fetched`/`Read` evidence from an independent
+requirement (linked issue, review thread, design doc, or user prompt, not
+uncorroborated PR self-justification) or via `Read`/`Deduction` showing existing
+code cannot be reused or extended without violating invariants or module
+boundaries. Cite `Read` evidence for the addition (`path:line`) and the audited
+existing tree, and cap severity by that evidence: `Major` when `Read`/`Deduction`
+shows an overlapping existing alternative can be reused or extended; `Minor` or
+`Question` when overlap is unproved or low-cost (such as a small test helper).
+
+**Required scope:**
+
+- **New data structures and models** (`class`, `struct`, `record`, or `enum`) -
+  audit every newly introduced type against existing repository types before
+  approving it.
+
 ### 5. Report worst first
 
 Use a consistent block per finding:
@@ -249,7 +276,9 @@ into it.
 
 Every reviewer inherits the evidence standard, the severity caps, and the
 falsification pass. Use [references/reviewer-brief.md](references/reviewer-brief.md)
-as the delegation template.
+as the delegation template, and pass any relevant requirement context (linked
+issue, review thread, or design doc) or resolve the independent-requirement
+prong at the orchestrator gate.
 
 Reviewers must not modify the code under review. A reviewer that edits the tree
 invalidates the other reviewers' evidence.
@@ -263,7 +292,9 @@ subagents return findings:
   cited line number from each reviewer. If a single citation is fabricated,
   treat the reviewer's entire report as unverified.
 - **Challenge unverified claims** - run the cheapest disproof check or inspect
-  the tree before bubbling up any Blocker or Major.
+  the tree before bubbling up any Blocker or Major. For inverted-bar findings,
+  verify the cited audit and independent requirement context rather than
+  requiring a breakage trace.
 - **Require explicit retractions** - send refuting evidence back to the
   reviewer and require an explicit retraction before compiling the final
   report.
