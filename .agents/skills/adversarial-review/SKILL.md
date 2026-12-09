@@ -65,7 +65,8 @@ you cannot run it, file a Question asking the author for the number.
 
 Question exists so that you never have to inflate a hunch into a Major to make
 it visible. A well-phrased Question is a legitimate review outcome. A Blocker
-resting on unverified speculation is not.
+resting on unverified speculation is not. See Step 4 for how new-model findings
+map to these tiers under the inverted falsification bar.
 
 ## Workflow
 
@@ -149,6 +150,9 @@ falsify:
   a 1-to-1 destination.
 - A fix that rewords an error, comment, or doc about a bad outcome still leaves
   a code path that produces that outcome.
+- A newly introduced model or data type (class, struct, record, or enum)
+  duplicates or wraps an existing repository type instead of reusing or
+  extending it (subject to the inverted falsification bar in Step 4).
 
 Not a hypothesis: "the error handling could be better." Nothing falsifies that,
 so investigating it produces opinion, not findings.
@@ -204,11 +208,18 @@ Generic falsification techniques:
 Findings that do not survive this pass get dropped, or downgraded to Question.
 
 **Exception - inverted falsification bar for new model types:** For any new
-model or data type introduced by the change, invert the default burden of
-proof. Audit it against existing models and types in the repository, and report
-introducing the new type as a finding unless you can prove that a new model
-type was explicitly suggested or required rather than reusing or extending an
-existing type.
+model or data type (class, struct, record, or enum) introduced by the change,
+invert the default burden of proof. Audit it against existing repository types
+and report introducing it as a finding unless you can prove it was explicitly
+suggested or required - either via `Fetched`/`Read` evidence from an independent
+requirement (linked issue, review thread, design doc, or user prompt, not
+uncorroborated PR self-justification) or via `Read`/`Deduction` showing no
+existing type can be reused or extended without violating invariants or module
+boundaries. Cite `Read` evidence for the new type (`path:line`) and the audited
+existing types (or search output). Cap severity using the same evidence rule:
+`Major` when `Read`/`Deduction` shows an overlapping existing type can be reused
+or extended; `Minor` (or `Question`) when overlap is unproved or low-cost (such
+as a small test helper).
 
 ### 5. Report worst first
 
@@ -256,7 +267,9 @@ into it.
 
 Every reviewer inherits the evidence standard, the severity caps, and the
 falsification pass. Use [references/reviewer-brief.md](references/reviewer-brief.md)
-as the delegation template.
+as the delegation template, and pass any linked issue, review thread, or
+design-doc context relevant to new model types (or resolve the "explicitly
+suggested" prong at the orchestrator gate).
 
 Reviewers must not modify the code under review. A reviewer that edits the tree
 invalidates the other reviewers' evidence.
@@ -270,7 +283,10 @@ subagents return findings:
   cited line number from each reviewer. If a single citation is fabricated,
   treat the reviewer's entire report as unverified.
 - **Challenge unverified claims** - run the cheapest disproof check or inspect
-  the tree before bubbling up any Blocker or Major.
+  the tree before bubbling up any Blocker or Major. For findings filed under the
+  new-model inverted falsification bar, verify the cited type audit and check
+  independent requirement context (linked issue, design doc, or review thread)
+  rather than requiring a breakage trace.
 - **Require explicit retractions** - send refuting evidence back to the
   reviewer and require an explicit retraction before compiling the final
   report.
