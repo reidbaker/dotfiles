@@ -62,7 +62,7 @@ specification context supplied in your task prompt.
 ## Required template for `<scratch>/handoff.md`
 
 ```markdown
-# Clean-Slate Handoff: <short title>
+# Complete Do-Over Handoff: <short title>
 
 ## 1. Functional goal
 What user-visible problem this change solves and what end-state behavior it

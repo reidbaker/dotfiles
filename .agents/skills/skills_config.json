@@ -1,7 +1,7 @@
 {
   "skills": [
     "adversarial-review",
-    "clean-slate",
+    "complete-do-over",
     "dependabot-android",
     {
       "name": "flutter-presubmit-rerun",

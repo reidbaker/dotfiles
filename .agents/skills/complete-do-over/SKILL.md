@@ -1,24 +1,25 @@
 ---
-name: clean-slate
+name: complete-do-over
 description: >-
-  Orchestrates a four-phase clean-room rewrite of a heavily-patched PR from
-  scratch in an isolated single-base checkout, compares both implementations
-  side by side to surface architectural wins and shared blind spots, and gates
-  the winner with adversarial-review. Use when a high-value PR has accumulated
-  heavy review rounds, patchwork fixes, or structural cruft where further
-  patching degrades the design. Don't use on routine PRs, small fixes, or just
-  to catch bugs or duplicate model types (use adversarial-review instead).
+  Rebuilds a heavily-patched PR from scratch using everything learned in the
+  first draft so the final design drops accumulated path dependence, bolted-on
+  flags, and review cruft. Use when the user asks for a complete do-over or
+  clean-room rewrite of a high-value PR where further local patches make the
+  structure worse and the real requirements are clear enough to design cleanly
+  from first principles. Expensive (~3x review cost); don't use on routine PRs,
+  small fixes, casual "try again" retries, or just to find bugs or duplicate
+  model types (use adversarial-review instead).
 ---
 
-# Clean-Slate Rewrite
+# Complete Do-Over
 
 ## Cost and scope guard
 
-`clean-slate` is expensive: expect roughly **3x turns and tokens** and **3-4x
+`complete-do-over` is expensive: expect roughly **3x turns and tokens** and **3-4x
 wall-clock time** compared to an ordinary review pass. Confirm with the user
-before running it unless they explicitly requested `clean-slate`.
+before running it unless they explicitly requested `complete-do-over`.
 
-**Use `clean-slate` when:**
+**Use `complete-do-over` when:**
 
 - A high-value, multi-file PR has accumulated heavy review rounds, patchwork
   fixes, bolted-on flags, or structural cruft where another local patch makes
@@ -26,7 +27,7 @@ before running it unless they explicitly requested `clean-slate`.
 - The external requirements are well understood, so re-implementing from first
   principles can replace accumulated path dependence with a coherent design.
 
-**Do NOT use `clean-slate` when:**
+**Do NOT use `complete-do-over` when:**
 
 - The PR is routine, localized, or already structurally clean.
 - You only want to find bugs, missing edge cases, or duplicate model/helper
@@ -128,7 +129,7 @@ git init <clean-wt>
 git -C <clean-wt> fetch --no-tags --depth=1 \
   --upload-pack="git -c uploadpack.allowAnySHA1InWant=true upload-pack" \
   <draft-wt> "$BASE_SHA"
-git -C <clean-wt> checkout -b clean-slate-<slug> FETCH_HEAD
+git -C <clean-wt> checkout -b complete-do-over-<slug> FETCH_HEAD
 rm -f <clean-wt>/.git/FETCH_HEAD
 git -C <clean-wt> rev-parse HEAD
 ```
@@ -140,7 +141,7 @@ Do **not** use a linked `git worktree add` for Phase 2: linked worktrees share
 scripts, or version tools require pre-base commit history.
 
 Verify that `git -C <clean-wt> rev-parse HEAD` equals `<BASE_SHA>`. Use a
-neutral branch name (`clean-slate-<slug>`) rather than a descriptive draft
+neutral branch name (`complete-do-over-<slug>`) rather than a descriptive draft
 branch name so the branch name itself does not hint at draft implementation
 choices.
 
@@ -157,7 +158,7 @@ prompt:
   thread text, or conversation history from the draft.
 - Wait for the Phase 2 subagent to implement from scratch, run the entire
   verification suite (including dependency fetch for a fresh checkout), commit
-  cleanly on `clean-slate-<slug>`, and report `<CLEAN_SHA>` plus exact command
+  cleanly on `complete-do-over-<slug>`, and report `<CLEAN_SHA>` plus exact command
   outputs.
 
 ## Phase 3: Side-by-side comparison and feedback
@@ -167,7 +168,7 @@ Fetch the clean-room branch from `<clean-wt>` into `<draft-wt>` so both
 side-by-side diffs:
 
 ```bash
-git -C <draft-wt> fetch --no-tags <clean-wt> "clean-slate-<slug>:refs/heads/clean-slate-<slug>"
+git -C <draft-wt> fetch --no-tags <clean-wt> "complete-do-over-<slug>:refs/heads/complete-do-over-<slug>"
 ```
 
 Have the initial implementor (yourself if you built `<draft-branch>`, or the
@@ -206,7 +207,7 @@ The report must contain all four sections, with exact `path:line` citations:
    `path:line` evidence.
 4. **Explicit ship verdict** — pick exactly one path and supply an ordered
    polish checklist:
-   - **Ship `clean-slate` + polish pass**
+   - **Ship `complete-do-over` + polish pass**
    - **Keep `draft` + cherry-pick wins**
    - **Hybrid** (name exact files/subsystems from each branch and why)
 
@@ -219,9 +220,9 @@ the choice with the user first. Otherwise apply the numbered polish checklist
 (contract gaps, architectural cherry-picks, and shared blind-spot fixes) on the
 chosen winning branch:
 
-- For **Ship `clean-slate` + polish pass** or a **Hybrid** built on
-  `clean-slate-<slug>`: apply polish commits in `<clean-wt>` on
-  `clean-slate-<slug>`, keeping `<draft-branch>` untouched at `<DRAFT_SHA>`.
+- For **Ship `complete-do-over` + polish pass** or a **Hybrid** built on
+  `complete-do-over-<slug>`: apply polish commits in `<clean-wt>` on
+  `complete-do-over-<slug>`, keeping `<draft-branch>` untouched at `<DRAFT_SHA>`.
 - For **Keep `draft` + cherry-pick wins** or a **Hybrid** built on
   `<draft-branch>`: apply the cherry-picked wins and shared blind-spot fixes as
   additive commits in `<draft-wt>` on `<draft-branch>` (never rewrite history).
@@ -235,7 +236,7 @@ Run one [`adversarial-review`](../adversarial-review/SKILL.md) pass on the
 polished winning diff (`<BASE_SHA>..<WINNER_SHA>`) inside the winning checkout
 (`<winner-wt>`: `<clean-wt>` or `<draft-wt>`).
 
-This gate is mandatory even when `clean-slate` wins cleanly. A clean-room
+This gate is mandatory even when `complete-do-over` wins cleanly. A clean-room
 rewrite eliminates *accumulated patch cruft* and *path-dependent edits*, not
 *shared model priors*. Two independent implementations by the same model can
 share duplicate types, unverified API assumptions, or subtle boundary bugs; an
@@ -248,22 +249,22 @@ suite, and update `<WINNER_SHA>` to the final verified commit.
 ### 3. Land safely without losing draft history
 
 - **If `draft` (or a hybrid on `<draft-branch>`) won:** `<draft-branch>` in
-  `<draft-wt>` holds `<WINNER_SHA>` — no transfer from `clean-slate-<slug>` is
+  `<draft-wt>` holds `<WINNER_SHA>` — no transfer from `complete-do-over-<slug>` is
   needed.
-- **If `clean-slate` (or a hybrid on `clean-slate-<slug>`) won:**
+- **If `complete-do-over` (or a hybrid on `complete-do-over-<slug>`) won:**
   `<draft-branch>` is still untouched at `<DRAFT_SHA>`. First fetch the final
-  polished `clean-slate-<slug>` commits from `<clean-wt>` into `<draft-wt>` (so
+  polished `complete-do-over-<slug>` commits from `<clean-wt>` into `<draft-wt>` (so
   `<draft-wt>` holds `<WINNER_SHA>` with full commit history and remotes):
 
   ```bash
-  git -C <draft-wt> fetch --no-tags <clean-wt> "clean-slate-<slug>:refs/heads/clean-slate-<slug>"
+  git -C <draft-wt> fetch --no-tags <clean-wt> "complete-do-over-<slug>:refs/heads/complete-do-over-<slug>"
   ```
 
-  If no PR is open yet, you may push `clean-slate-<slug>` from `<draft-wt>` and
+  If no PR is open yet, you may push `complete-do-over-<slug>` from `<draft-wt>` and
   open one directly, or transfer `<WINNER_SHA>` to `<draft-branch>` below. If a
   PR is already open for review, ask the user which landing path they want:
 
-  - **Fresh PR (clean commit history):** push `clean-slate-<slug>` from
+  - **Fresh PR (clean commit history):** push `complete-do-over-<slug>` from
     `<draft-wt>` as a fresh PR and close the superseded draft PR once ready.
     `<WINNER_SHA>` is the exact PR head, so the review-log entry for
     `<WINNER_SHA>` covers the PR directly.
@@ -276,7 +277,7 @@ suite, and update `<WINNER_SHA>` to the final verified commit.
     git -C <draft-wt> status --short
     git -C <draft-wt> rev-parse HEAD        # must match <DRAFT_SHA>
     git -C <draft-wt> read-tree -m -u HEAD "$WINNER_SHA"
-    git -C <draft-wt> commit -m "Replace draft implementation with clean-slate rewrite"
+    git -C <draft-wt> commit -m "Replace draft implementation with complete-do-over rewrite"
     LANDED_SHA="$(git -C <draft-wt> rev-parse HEAD)"
     git -C <draft-wt> diff "$WINNER_SHA"    # must be empty
     ```
@@ -308,7 +309,7 @@ rm -rf <clean-wt>
 git -C <draft-wt> status --short
 ```
 
-Delete the fetched local branch (`git -C <draft-wt> branch -D clean-slate-<slug>`)
+Delete the fetched local branch (`git -C <draft-wt> branch -D complete-do-over-<slug>`)
 only after its commits are preserved on `<draft-branch>`, merged via a fresh
 PR, or explicitly discarded. Keep scratch artifacts outside the repository and
 leave zero untracked files inside `<draft-wt>`.
