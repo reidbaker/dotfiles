@@ -2,12 +2,12 @@
 name: clean-slate
 description: >-
   Orchestrates a four-phase clean-room rewrite of a heavily-patched PR from
-  scratch in an isolated git worktree, compares both implementations side by
-  side to surface architectural wins and shared blind spots, and gates the
-  winner with adversarial-review. Use when a high-value PR has accumulated heavy
-  review rounds, patchwork fixes, or structural cruft where further patching
-  degrades the design. Don't use on routine PRs, small fixes, or just to catch
-  bugs or duplicate model types (use adversarial-review instead).
+  scratch in an isolated single-base checkout, compares both implementations
+  side by side to surface architectural wins and shared blind spots, and gates
+  the winner with adversarial-review. Use when a high-value PR has accumulated
+  heavy review rounds, patchwork fixes, or structural cruft where further
+  patching degrades the design. Don't use on routine PRs, small fixes, or just
+  to catch bugs or duplicate model types (use adversarial-review instead).
 ---
 
 # Clean-Slate Rewrite
@@ -38,27 +38,27 @@ before running it unless they explicitly requested `clean-slate`.
 
 | Phase | Owner | Workspace / Ref | Delegation brief | Output |
 |---|---|---|---|---|
-| 1. Handoff | Initial implementor | Draft checkout (`<BASE_SHA>..<DRAFT_SHA>`) | [references/handoff-brief.md](references/handoff-brief.md) | `<scratch>/handoff.md` (audited for zero leakage) |
-| 2. Rewrite | Fresh isolated subagent | Separate worktree at `<BASE_SHA>` on `clean-slate-<slug>` | [references/rewrite-brief.md](references/rewrite-brief.md) | Clean-room commit(s) + passing verification |
+| 1. Handoff | Initial implementor | Draft checkout `<draft-wt>` (`<BASE_SHA>..<DRAFT_SHA>`) | [references/handoff-brief.md](references/handoff-brief.md) | `<scratch>/handoff.md` (audited for zero leakage) |
+| 2. Rewrite | Fresh isolated subagent | Standalone repo `<clean-wt>` initialized strictly at `<BASE_SHA>` | [references/rewrite-brief.md](references/rewrite-brief.md) | Clean-room commit(s) + passing verification |
 | 3. Compare | Initial implementor | Read-only across `<DRAFT_SHA>` and `<CLEAN_SHA>` | [references/compare-brief.md](references/compare-brief.md) | `<scratch>/comparison.md` + explicit ship verdict |
-| 4. Polish & Gate | Winner branch owner + adversarial reviewer | Winning branch | [`adversarial-review`](../adversarial-review/SKILL.md) | Polished diff, clean review gate, worktree removed |
+| 4. Polish & Gate | Winner branch owner + adversarial reviewer | Winning branch | [`adversarial-review`](../adversarial-review/SKILL.md) | Polished diff, clean review gate, temp repo removed |
 
 ## Prerequisites and setup
 
-Pin exact refs and create an isolated scratch directory outside the repository
-before Phase 1 starts:
+Pin exact refs from `<draft-wt>` and create an isolated scratch directory
+outside the repository before Phase 1 starts:
 
 ```bash
-BASE_SHA="$(git merge-base <base-branch> <draft-branch>)"
-DRAFT_SHA="$(git rev-parse <draft-branch>)"
-git status --short
+BASE_SHA="$(git -C <draft-wt> merge-base <base-branch> <draft-branch>)"
+DRAFT_SHA="$(git -C <draft-wt> rev-parse <draft-branch>)"
+git -C <draft-wt> status --short
 ```
 
 1. **Pin immutable SHAs.** Always use `<BASE_SHA>` and `<DRAFT_SHA>`, not
    moving branch names such as `origin/main`. Upstream commits advancing the
    base branch mid-run muddy the side-by-side comparison.
-2. **Require a clean draft checkout.** Commit or stash pending edits on
-   `<draft-branch>` before pinning `<DRAFT_SHA>` so both comparisons and final
+2. **Require a clean draft checkout.** Commit or stash pending edits in
+   `<draft-wt>` before pinning `<DRAFT_SHA>` so both comparisons and final
    landing inspect a known tree.
 3. **Run the trust gate for untrusted PRs.** Because Phase 2 and Phase 4 build
    and test code, run the trust gate from
@@ -67,7 +67,7 @@ git status --short
 4. **Keep the original draft branch safe.** Never edit, reset, rebase, or
    force-push `<draft-branch>` during Phases 1-3. Store `handoff.md` and
    `comparison.md` in an external scratch directory (`<scratch>/`) so untracked
-   files never touch either worktree.
+   files never touch either checkout.
 
 ## Phase 1: Implementor handoff prompt
 
@@ -77,8 +77,8 @@ original implementor subagent, or a read-only handoff agent inspecting
 handoff document at `<scratch>/handoff.md`.
 
 If delegating Phase 1 to a subagent, paste the full text of
-[references/handoff-brief.md](references/handoff-brief.md) along with the
-repository path, `<BASE_SHA>`, `<DRAFT_SHA>`, `<scratch>/handoff.md`, and any
+[references/handoff-brief.md](references/handoff-brief.md) along with
+`<draft-wt>`, `<BASE_SHA>`, `<DRAFT_SHA>`, `<scratch>/handoff.md`, and any
 relevant issue or specification links. Do not send only the file path: subagents
 may not have access to this skill directory.
 
@@ -87,7 +87,9 @@ The handoff document must satisfy two strict rules:
 - **Zero draft leakage.** Never paste code, diffs, pseudocode, or test bodies
   from `<BASE_SHA>..<DRAFT_SHA>`, and never name newly invented internal files,
   classes, functions, or helpers from the draft. Existing symbols and file paths
-  on `<BASE_SHA>` are encouraged; genuinely public contractual API/file names
+  on `<BASE_SHA>` are encouraged (inspect them via
+  `git -C <draft-wt> show "$BASE_SHA":<path>` so draft edits on disk are never
+  mistaken for `<BASE_SHA>` state); genuinely public contractual API/file names
   are allowed only when explicitly marked as external contracts.
 - **Separate hard external contracts from open design choices.** Explicitly warn
   against freezing incidental draft decisions (such as an arbitrary internal
@@ -97,17 +99,20 @@ The handoff document must satisfy two strict rules:
 
 ### Coordinator leakage gate (required before Phase 2)
 
-Before spawning Phase 2, inspect `<scratch>/handoff.md` against the draft file
-list:
+Before spawning Phase 2, inspect `<scratch>/handoff.md` against both the draft
+file list and the full diff (so newly invented internal names inside modified
+`M` files are audited alongside newly added `A` files):
 
 ```bash
-git diff --name-status "$BASE_SHA".."$DRAFT_SHA"
+git -C <draft-wt> diff --name-status "$BASE_SHA".."$DRAFT_SHA"
+git -C <draft-wt> diff "$BASE_SHA".."$DRAFT_SHA"
 ```
 
 Check two things:
 
 1. Does `handoff.md` leak any code snippet or any newly invented internal file
-   path, class name, or helper name from `<BASE_SHA>..<DRAFT_SHA>`?
+   path, class name, type name, or helper name introduced in added (`A`) or
+   modified (`M`) files of `<BASE_SHA>..<DRAFT_SHA>`?
 2. Are any incidental internal design choices from the draft presented as hard
    external requirements?
 
@@ -115,53 +120,72 @@ Strip or rewrite any leaked or over-constrained items before Phase 2 starts.
 
 ## Phase 2: Isolated clean-room rewrite
 
-Create a clean worktree branched strictly from `<BASE_SHA>` on a separate
-neutral branch, located outside the draft checkout:
+Initialize a **standalone single-base git repository** at `<clean-wt>` (outside
+`<draft-wt>`) containing only `<BASE_SHA>`:
 
 ```bash
-git worktree add -b clean-slate-<slug> <clean-wt> "$BASE_SHA"
+git init <clean-wt>
+git -C <clean-wt> fetch --no-tags --depth=1 \
+  --upload-pack="git -c uploadpack.allowAnySHA1InWant=true upload-pack" \
+  <draft-wt> "$BASE_SHA"
+git -C <clean-wt> checkout -b clean-slate-<slug> FETCH_HEAD
+rm -f <clean-wt>/.git/FETCH_HEAD
 git -C <clean-wt> rev-parse HEAD
 ```
 
-Verify that `rev-parse HEAD` equals `<BASE_SHA>`. Use a neutral branch name
-(`clean-slate-<slug>`) rather than a descriptive draft branch name so the branch
-name itself does not hint at draft implementation choices.
+Do **not** use a linked `git worktree add` for Phase 2: linked worktrees share
+`.git` objects, refs, and the worktree registry, exposing `<draft-branch>`,
+`<DRAFT_SHA>`, and `<draft-wt>` to `git branch`, `git worktree list`, or
+`git log --all`. Omit `--depth=1` above if the repository's tests, build
+scripts, or version tools require pre-base commit history.
+
+Verify that `git -C <clean-wt> rev-parse HEAD` equals `<BASE_SHA>`. Use a
+neutral branch name (`clean-slate-<slug>`) rather than a descriptive draft
+branch name so the branch name itself does not hint at draft implementation
+choices.
 
 Spawn a **fresh subagent** with a blank conversation history. Paste into its
 prompt:
 
 1. The full text of [references/rewrite-brief.md](references/rewrite-brief.md).
 2. The full text of the audited `<scratch>/handoff.md`.
-3. Only the clean worktree path (`<clean-wt>`) and `<BASE_SHA>`.
+3. Only the standalone checkout path (`<clean-wt>`) and `<BASE_SHA>`.
 
 **Isolation rules for the Phase 2 prompt:**
 
-- Do NOT pass `<draft-branch>`, `<DRAFT_SHA>`, the draft worktree path, PR URLs,
-  review thread text, or conversation history from the draft.
+- Do NOT pass `<draft-branch>`, `<DRAFT_SHA>`, `<draft-wt>`, PR URLs, review
+  thread text, or conversation history from the draft.
 - Wait for the Phase 2 subagent to implement from scratch, run the entire
-  verification suite (including dependency fetch for a fresh worktree), commit
+  verification suite (including dependency fetch for a fresh checkout), commit
   cleanly on `clean-slate-<slug>`, and report `<CLEAN_SHA>` plus exact command
   outputs.
 
 ## Phase 3: Side-by-side comparison and feedback
 
+Fetch the clean-room branch from `<clean-wt>` into `<draft-wt>` so both
+`<DRAFT_SHA>` and `<CLEAN_SHA>` live in `<draft-wt>`'s object store for
+side-by-side diffs:
+
+```bash
+git -C <draft-wt> fetch --no-tags <clean-wt> "clean-slate-<slug>:refs/heads/clean-slate-<slug>"
+```
+
 Have the initial implementor (yourself if you built `<draft-branch>`, or the
 original implementor subagent who knows the draft's review rounds and subtle
 constraints) inspect both implementations side by side against `<BASE_SHA>` and
 produce `<scratch>/comparison.md`. If delegating, paste the full text of
-[references/compare-brief.md](references/compare-brief.md) along with the draft
-checkout path (`<draft-wt>`), the clean worktree path (`<clean-wt>`),
-`<BASE_SHA>`, `<DRAFT_SHA>`, `<CLEAN_SHA>`, `<scratch>/handoff.md`, and the
-Phase 2 summary.
+[references/compare-brief.md](references/compare-brief.md) along with
+`<draft-wt>`, `<clean-wt>`, `<BASE_SHA>`, `<DRAFT_SHA>`, `<CLEAN_SHA>`,
+`<scratch>/handoff.md`, and the Phase 2 summary.
 
-Both trees stay read-only during Phase 3. The comparison inspects:
+Both checkouts stay read-only during Phase 3. The comparison inspects:
 
 ```bash
-git diff --stat "$BASE_SHA".."$DRAFT_SHA"
-git diff --stat "$BASE_SHA".."$CLEAN_SHA"
-git diff "$BASE_SHA".."$DRAFT_SHA"
-git diff "$BASE_SHA".."$CLEAN_SHA"
-git diff "$DRAFT_SHA".."$CLEAN_SHA"
+git -C <draft-wt> diff --stat "$BASE_SHA".."$DRAFT_SHA"
+git -C <draft-wt> diff --stat "$BASE_SHA".."$CLEAN_SHA"
+git -C <draft-wt> diff "$BASE_SHA".."$DRAFT_SHA"
+git -C <draft-wt> diff "$BASE_SHA".."$CLEAN_SHA"
+git -C <draft-wt> diff "$DRAFT_SHA".."$CLEAN_SHA"
 ```
 
 The report must contain all four sections, with exact `path:line` citations:
@@ -200,7 +224,7 @@ chosen winning branch:
   `clean-slate-<slug>`, keeping `<draft-branch>` untouched at `<DRAFT_SHA>`.
 - For **Keep `draft` + cherry-pick wins** or a **Hybrid** built on
   `<draft-branch>`: apply the cherry-picked wins and shared blind-spot fixes as
-  additive commits on `<draft-branch>` (never rewrite history).
+  additive commits in `<draft-wt>` on `<draft-branch>` (never rewrite history).
 
 Re-run the full verification suite from `handoff.md` until every command exits
 0, and record the resulting commit as `<WINNER_SHA>`.
@@ -208,7 +232,8 @@ Re-run the full verification suite from `handoff.md` until every command exits
 ### 2. Run `adversarial-review` as the final gate
 
 Run one [`adversarial-review`](../adversarial-review/SKILL.md) pass on the
-polished winning diff (`<BASE_SHA>..<WINNER_SHA>`).
+polished winning diff (`<BASE_SHA>..<WINNER_SHA>`) inside the winning checkout
+(`<winner-wt>`: `<clean-wt>` or `<draft-wt>`).
 
 This gate is mandatory even when `clean-slate` wins cleanly. A clean-room
 rewrite eliminates *accumulated patch cruft* and *path-dependent edits*, not
@@ -217,63 +242,87 @@ share duplicate types, unverified API assumptions, or subtle boundary bugs; an
 evidence-gated adversarial review breaks those shared priors.
 
 Fix any surviving findings, re-run `adversarial-review` scoped to the fix diff
-(`git diff <reviewed-sha>..<head>`), re-run the full verification suite, and
-update `<WINNER_SHA>` to the final verified commit.
+(`git -C <winner-wt> diff <reviewed-sha>..<head>`), re-run the full verification
+suite, and update `<WINNER_SHA>` to the final verified commit.
 
 ### 3. Land safely without losing draft history
 
-- **If `draft` (or a hybrid on `<draft-branch>`) won:** `<draft-branch>` holds
-  `<WINNER_SHA>` — no transfer from `clean-slate-<slug>` is needed.
+- **If `draft` (or a hybrid on `<draft-branch>`) won:** `<draft-branch>` in
+  `<draft-wt>` holds `<WINNER_SHA>` — no transfer from `clean-slate-<slug>` is
+  needed.
 - **If `clean-slate` (or a hybrid on `clean-slate-<slug>`) won:**
-  `<draft-branch>` is still untouched at `<DRAFT_SHA>`. If no PR is open yet,
-  you may open one from `clean-slate-<slug>` directly or transfer `<WINNER_SHA>`
-  to `<draft-branch>` below. If a PR is already open for review, ask the user
-  which landing path they want:
-  - **Fresh PR (clean commit history):** push `clean-slate-<slug>` as a fresh PR
-    and close the superseded draft PR once ready.
+  `<draft-branch>` is still untouched at `<DRAFT_SHA>`. First fetch the final
+  polished `clean-slate-<slug>` commits from `<clean-wt>` into `<draft-wt>` (so
+  `<draft-wt>` holds `<WINNER_SHA>` with full commit history and remotes):
+
+  ```bash
+  git -C <draft-wt> fetch --no-tags <clean-wt> "clean-slate-<slug>:refs/heads/clean-slate-<slug>"
+  ```
+
+  If no PR is open yet, you may push `clean-slate-<slug>` from `<draft-wt>` and
+  open one directly, or transfer `<WINNER_SHA>` to `<draft-branch>` below. If a
+  PR is already open for review, ask the user which landing path they want:
+
+  - **Fresh PR (clean commit history):** push `clean-slate-<slug>` from
+    `<draft-wt>` as a fresh PR and close the superseded draft PR once ready.
+    `<WINNER_SHA>` is the exact PR head, so the review-log entry for
+    `<WINNER_SHA>` covers the PR directly.
   - **Additive commit on the existing PR branch (preserves PR number and review
-    thread anchors without force-pushing):** from `<draft-wt>` (the checkout on
-    `<draft-branch>`), verify the tree is clean and `HEAD` still matches
-    `<DRAFT_SHA>`, then apply `<WINNER_SHA>` as a single additive commit:
+    thread anchors without force-pushing):** verify `<draft-wt>` (on
+    `<draft-branch>`) is clean and `HEAD` still matches `<DRAFT_SHA>`, then
+    apply `<WINNER_SHA>` as a single additive commit:
 
     ```bash
-    # Run inside <draft-wt> (on <draft-branch>)
-    git status --short
-    git rev-parse HEAD     # must match <DRAFT_SHA>
-    git read-tree -m -u HEAD <WINNER_SHA>
-    git commit -m "Replace draft implementation with clean-slate rewrite"
-    git diff <WINNER_SHA>  # must be empty
+    git -C <draft-wt> status --short
+    git -C <draft-wt> rev-parse HEAD        # must match <DRAFT_SHA>
+    git -C <draft-wt> read-tree -m -u HEAD "$WINNER_SHA"
+    git -C <draft-wt> commit -m "Replace draft implementation with clean-slate rewrite"
+    LANDED_SHA="$(git -C <draft-wt> rev-parse HEAD)"
+    git -C <draft-wt> diff "$WINNER_SHA"    # must be empty
     ```
 
-    `git read-tree -m -u HEAD <WINNER_SHA>` refuses to overwrite dirty or
+    `git read-tree -m -u HEAD "$WINNER_SHA"` refuses to overwrite dirty or
     colliding untracked files and stages every addition, edit, and deletion so
     the resulting tree matches `<WINNER_SHA>` without rewriting history.
 
-### 4. Clean up the temporary worktree
+    **Review-log ancestry note:** `<LANDED_SHA>` has `<DRAFT_SHA>` as its sole
+    parent, so `<WINNER_SHA>` is not in `<draft-branch>`'s commit ancestry.
+    Ancestry-based readiness checks (such as `bin/pr_triage.dart --ready`, which
+    matches `reviewed_sha` in `~/.agents/review-log.jsonl` against PR commits
+    and their parents) will report `<LANDED_SHA>` as unreviewed if only
+    `<WINNER_SHA>` is logged. After confirming
+    `git -C <draft-wt> diff "$WINNER_SHA"` is empty, either log the
+    `adversarial-review` entry against `<LANDED_SHA>` in
+    `~/.agents/review-log.jsonl` (noting that `<LANDED_SHA>` has an empty diff
+    against reviewed `<WINNER_SHA>`) or run Step 2's review gate on
+    `<BASE_SHA>..<LANDED_SHA>` before pushing.
 
-Once the winning commits live on their target branch (or the user rejects the
-rewrite), remove the temporary worktree and verify the remaining checkout is
-clean:
+### 4. Clean up the temporary checkout
+
+Once the winning commits have been fetched into `<draft-wt>` (or the user
+rejects the rewrite), remove the standalone `<clean-wt>` repository and verify
+`<draft-wt>` is clean:
 
 ```bash
-git worktree remove <clean-wt>
-git worktree list
-git status --short
+rm -rf <clean-wt>
+git -C <draft-wt> status --short
 ```
 
-Delete the temporary `clean-slate-<slug>` branch (`git branch -D clean-slate-<slug>`)
-only after its commits are preserved on `<draft-branch>` or explicitly
-discarded. If you pushed `clean-slate-<slug>` as a fresh PR, keep the branch
-(and `<clean-wt>` if you still need it for review follow-ups) until that PR
-merges. Keep scratch artifacts outside the repository and leave zero untracked
-files inside the tree.
+Delete the fetched local branch (`git -C <draft-wt> branch -D clean-slate-<slug>`)
+only after its commits are preserved on `<draft-branch>`, merged via a fresh
+PR, or explicitly discarded. Keep scratch artifacts outside the repository and
+leave zero untracked files inside `<draft-wt>`.
 
 ## Anti-patterns
 
 - **Routine use** — paying ~3x cost on a clean or small PR where
   `adversarial-review` is faster and catches shared-prior defects better.
+- **Linked worktree for Phase 2** — using `git worktree add` shares `.git`
+  objects, refs, and worktree metadata, leaking `<draft-branch>` and
+  `<DRAFT_SHA>` into the clean-room checkout.
 - **Draft leakage in Phase 1** — pasting code or naming newly invented draft
-  files, classes, or helpers in `handoff.md`, anchoring Phase 2 to the draft.
+  files, classes, or helpers (in added or modified files) in `handoff.md`,
+  anchoring Phase 2 to the draft.
 - **Freezing incidental decisions** — stating an internal file placement or
   helper signature from the draft as a hard contract, causing Phase 2 to inherit
   the draft's structural flaws.

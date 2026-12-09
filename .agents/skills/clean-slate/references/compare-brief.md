@@ -12,31 +12,33 @@ the draft and not reflexively preferring the rewrite.
 
 ## Inputs from the coordinator
 
-Use the draft checkout path (`<draft-wt>`), the clean-room worktree path
-(`<clean-wt>`), `<BASE_SHA>`, `<DRAFT_SHA>`, `<CLEAN_SHA>`,
+Use the draft checkout path (`<draft-wt>`), the standalone clean-room checkout
+path (`<clean-wt>`), `<BASE_SHA>`, `<DRAFT_SHA>`, `<CLEAN_SHA>`,
 `<scratch>/handoff.md`, the Phase 2 summary, and the output path
 (`<scratch>/comparison.md`) supplied in your task prompt.
 
 ## Inspection steps
 
-Run read-only comparisons across both branches:
+Run read-only comparisons inside `<draft-wt>` (after the coordinator has fetched
+the clean-room branch into `<draft-wt>`):
 
 ```bash
-git diff --stat <BASE_SHA>..<DRAFT_SHA>
-git diff --stat <BASE_SHA>..<CLEAN_SHA>
-git diff <BASE_SHA>..<DRAFT_SHA>
-git diff <BASE_SHA>..<CLEAN_SHA>
-git diff <DRAFT_SHA>..<CLEAN_SHA>
+git -C <draft-wt> diff --stat <BASE_SHA>..<DRAFT_SHA>
+git -C <draft-wt> diff --stat <BASE_SHA>..<CLEAN_SHA>
+git -C <draft-wt> diff <BASE_SHA>..<DRAFT_SHA>
+git -C <draft-wt> diff <BASE_SHA>..<CLEAN_SHA>
+git -C <draft-wt> diff <DRAFT_SHA>..<CLEAN_SHA>
 ```
 
 Inspect both full diffs against `<BASE_SHA>` first to judge architecture and
 cohesion, then inspect `<DRAFT_SHA>..<CLEAN_SHA>` on overlapping paths to catch
-subtle behavioral deltas, dropped edge cases, and test differences.
+subtle behavioral deltas, dropped edge cases, and test differences. Open files
+directly in `<draft-wt>` and `<clean-wt>` to verify exact line numbers.
 
 ## Evidence standard and constraints
 
-- **Strictly read-only.** Do not edit, commit, reset, or push in either
-  worktree. Write only to `<scratch>/comparison.md`.
+- **Strictly read-only.** Do not edit, commit, reset, or push in `<draft-wt>`
+  or `<clean-wt>`. Write only to `<scratch>/comparison.md`.
 - **Cite exact evidence.** Every contract gap, architectural win, and shared
   blind spot must cite exact `path:line` on the relevant ref (`draft` or
   `clean-slate`) or an executed read-only command. Never assert behavioral

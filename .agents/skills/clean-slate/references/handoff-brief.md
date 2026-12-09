@@ -6,22 +6,29 @@ without inheriting accumulated patch cruft or path-dependent design choices.
 
 ## Inputs from the coordinator
 
-Use the repository path, pinned `<BASE_SHA>`, pinned `<DRAFT_SHA>`, target
-output path (`<scratch>/handoff.md`), and any issue or specification context
-supplied in your task prompt.
+Use the draft checkout path (`<draft-wt>`), pinned `<BASE_SHA>`, pinned
+`<DRAFT_SHA>`, target output path (`<scratch>/handoff.md`), and any issue or
+specification context supplied in your task prompt.
 
 ## Inspection steps
 
 1. Inspect the full scope of the draft against its pinned base:
 
    ```bash
-   git log --oneline <BASE_SHA>..<DRAFT_SHA>
-   git diff --stat <BASE_SHA>..<DRAFT_SHA>
-   git diff <BASE_SHA>..<DRAFT_SHA>
+   git -C <draft-wt> log --oneline <BASE_SHA>..<DRAFT_SHA>
+   git -C <draft-wt> diff --stat <BASE_SHA>..<DRAFT_SHA>
+   git -C <draft-wt> diff <BASE_SHA>..<DRAFT_SHA>
    ```
 
-2. Read the repository's authoring docs, CI workflow files, and test configs on
-   `<BASE_SHA>` so your verification commands and repo invariants are exact.
+2. Read the repository's authoring docs, CI workflow files, test configs, and
+   existing seams directly at `<BASE_SHA>` rather than from the working tree on
+   disk, so draft edits are never mistaken for `<BASE_SHA>` state:
+
+   ```bash
+   git -C <draft-wt> show <BASE_SHA>:<path>
+   git -C <draft-wt> ls-tree -r --name-only <BASE_SHA>
+   ```
+
 3. Distill every requirement, external contract, and edge case that the draft
    satisfies — including subtle cases discovered across review rounds — into
    `<scratch>/handoff.md`.
@@ -32,9 +39,10 @@ supplied in your task prompt.
    copied test bodies from `<BASE_SHA>..<DRAFT_SHA>` into `handoff.md`.
 2. **Zero newly invented internal names.** Never mention internal file paths,
    classes, helper functions, private types, or test helpers introduced on the
-   draft branch.
-   - Citing **existing** files, symbols, and helpers that already live on
-     `<BASE_SHA>` is encouraged so the rewrite integrates natively.
+   draft branch (whether in newly added files or inside modified files).
+   - Citing **existing** files, symbols, and helpers verified at `<BASE_SHA>`
+     (via `git -C <draft-wt> show <BASE_SHA>:<path>`) is encouraged so the
+     rewrite integrates natively.
    - Citing a public path, CLI command, config key, or exported API introduced
      by the PR is allowed **only** when it is a hard external contract, and you
      must state why it is contractual.
@@ -74,8 +82,8 @@ propagation) expressed strictly as inputs and expected observable outcomes.
 ## 4. Repository conventions, invariants, and `<BASE_SHA>` seams
 Architecture boundaries, lint/analyzer rules, complexity ceilings, test norms,
 required documentation/changelog updates, and existing `<BASE_SHA>` modules or
-helpers that the implementation should integrate with (cite exact `<BASE_SHA>`
-paths).
+helpers that the implementation should integrate with (verified via
+`git -C <draft-wt> show <BASE_SHA>:<path>`).
 
 ## 5. Open design space (do NOT freeze)
 Explicitly list the internal design choices that are unconstrained and left to
@@ -83,7 +91,7 @@ the clean-room implementor (internal file layout, module decomposition, helper
 signatures, internal data structures, test organization).
 
 ## 6. Verification commands (definition of done)
-Exact commands to run in a fresh worktree (starting with dependency fetch such
+Exact commands to run in a fresh checkout (starting with dependency fetch such
 as `dart pub get` or `npm ci`), all required to exit 0.
 ```
 
@@ -92,18 +100,19 @@ as `dart pub get` or `npm ci`), all required to exit 0.
 Before returning, check `<scratch>/handoff.md` against these four questions:
 
 1. Does `handoff.md` contain any code snippet or newly invented internal
-   file/class/helper name from `<BASE_SHA>..<DRAFT_SHA>`? Remove it.
+   file/class/helper name from added or modified files in
+   `<BASE_SHA>..<DRAFT_SHA>`? Remove it.
 2. Is every requirement in Section 2 genuinely an external contract rather than
    an incidental decision from the first draft? Move incidental choices to
    Section 5 or delete them.
 3. Are all subtle edge cases learned during the draft captured behaviorally in
    Section 3?
 4. Do the verification commands in Section 6 match the repository's CI and
-   pre-commit checks verbatim?
+   pre-commit checks verbatim at `<BASE_SHA>`?
 
 ## Constraints
 
-- Do not modify any file inside the repository checkout. Write only to
+- Do not modify any file inside `<draft-wt>`. Write only to
   `<scratch>/handoff.md`.
 - Return the path to `<scratch>/handoff.md` and a brief note confirming the
   self-audit passed (listing any judgment calls on what counted as a hard
