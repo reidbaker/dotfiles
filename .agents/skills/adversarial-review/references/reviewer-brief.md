@@ -26,7 +26,10 @@ no explicit list is supplied), formulate and test concrete falsifiable
 hypotheses for your surface covering:
 
 1. **Behavioral, boundary, or test-quality failures** — code paths where state,
-   ordering, concurrency, or error propagation breaks; new tests that still
+   ordering, concurrency, or error propagation breaks; fallback diagnostic or
+   integrity probes on error paths that scan unboundedly on large healthy
+   inputs; `new != old` change-detection checks that treat a zero/empty
+   missing-file sentinel (deletion) as a valid replacement; new tests that still
    pass when the guarded condition is inverted or deleted; or new tests with
    copy-pasted boilerplate, unnecessary fake versions or inputs, or brittle
    assertions pinned to exact incidental output rather than behavior.
