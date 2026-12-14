@@ -149,8 +149,9 @@ falsify:
   a 1-to-1 destination.
 - A fix that rewords an error, comment, or doc about a bad outcome still leaves
   a code path that produces that outcome.
-- A newly introduced data structure or model duplicates or wraps an existing
-  repository type instead of reusing or extending it.
+- A newly introduced data structure, model, or repository/interface surface
+  (GitHub label, workflow file, CLI flag, config key) duplicates or wraps an
+  existing one instead of reusing or extending it.
 
 Not a hypothesis: "the error handling could be better." Nothing falsifies that,
 so investigating it produces opinion, not findings.
@@ -217,18 +218,26 @@ For categories under an inverted falsification bar, flip the burden of proof:
 report the addition as a finding unless you can prove it was explicitly
 suggested or required - either via `Fetched`/`Read` evidence from an independent
 requirement (linked issue, review thread, design doc, or user prompt, not
-uncorroborated PR self-justification) or via `Read`/`Deduction` showing existing
-code cannot be reused or extended without violating invariants or module
-boundaries. Cite `Read` evidence for the addition (`path:line`) and the audited
-existing tree, and cap severity by that evidence: `Major` when `Read`/`Deduction`
-shows an overlapping existing alternative can be reused or extended; `Minor` or
-`Question` when overlap is unproved or low-cost (such as a small test helper).
+uncorroborated PR self-justification) that specifically requires a *new*
+surface, or via `Read`/`Executed`/`Deduction` showing existing code or surfaces
+cannot be reused or extended without violating invariants or module boundaries.
+A generic ask (such as "add a label" or "add a config option") does not waive
+the reuse audit against what already exists. Cite `Read`/`Executed` evidence for
+the addition (`path:line` or command output) and the audited existing tree or
+repository state, and cap severity by that evidence: `Major` when
+`Read`/`Executed`/`Deduction` shows an overlapping existing alternative can be
+reused or extended; `Minor` or `Question` when overlap is unproved or low-cost
+(such as a small test helper).
 
 **Required scope:**
 
 - **New data structures and models** (`class`, `struct`, `record`, or `enum`) -
   audit every newly introduced type against existing repository types before
   approving it.
+- **New repository and interface surfaces** (GitHub labels, workflow files, CLI
+  flags, config keys) - audit existing labels (e.g., `gh label list`), workflow
+  files (`.github/workflows/`), flags, and config keys before approving a new
+  one.
 
 ### 5. Report worst first
 
