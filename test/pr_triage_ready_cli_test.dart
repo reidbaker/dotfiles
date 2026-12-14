@@ -386,6 +386,55 @@ void main() {
     expect(badConfig.stderr, contains('Invalid --config'));
   });
 
+  test('--ready auto-discovers config.yaml and ignores invalid auto-discovered config', () async {
+    final now = DateTime.utc(2026, 1, 15, 10);
+    final staleThreads = _threadsPayload(
+      baseRefName: 'master',
+      baseRefOid: 'e' * 40,
+    );
+    final staleBase = jsonEncode({
+      'data': {
+        'repository': {
+          'object': {'authoredDate': '2026-01-03T10:00:00Z'},
+        },
+      },
+    });
+    final log = _writeLog(fs, _head, repo: 'flutter/flutter');
+    const autoPath =
+        '/home/agent/.agents/skills/pr-triage/resources/config.yaml';
+
+    fs.file(autoPath)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('accounts: [agent]\nmax_base_commit_age_days: {}\n');
+    final autoDisabled = await _runInProcess(
+      ['--pr', 'flutter/flutter#196738', '--review-log', log],
+      fs: fs,
+      threadsJson: staleThreads,
+      baseCommitJson: staleBase,
+      clock: () => now,
+    );
+    expect(autoDisabled.exitCode, 0, reason: autoDisabled.stderr);
+    expect(autoDisabled.stdout, 'READY flutter/flutter#196738\n');
+
+    // An invalid auto-discovered config warns and falls back to defaults
+    // instead of failing --ready.
+    fs.file(autoPath).writeAsStringSync('max_base_commit_age_days: nope\n');
+    final autoInvalid = await _runInProcess(
+      ['--pr', 'flutter/flutter#196738', '--review-log', log],
+      fs: fs,
+      threadsJson: staleThreads,
+      baseCommitJson: staleBase,
+      clock: () => now,
+    );
+    expect(autoInvalid.exitCode, 0, reason: autoInvalid.stderr);
+    expect(autoInvalid.stderr, contains('ignoring invalid config'));
+    expect(autoInvalid.stdout, contains('READY flutter/flutter#196738\n'));
+    expect(
+      autoInvalid.stdout,
+      contains('  WARNING: base commit is 12 days old'),
+    );
+  });
+
   test('subprocess smoke test: bin/pr_triage.dart --ready prints READY and exits 0', () async {
     final dir = await Directory.systemTemp.createTemp('fake_gh_ready');
     addTearDown(() => dir.delete(recursive: true));

@@ -2528,7 +2528,7 @@ void _staleBaseClassifierTests() {
       );
       expect(
         noBranch.warnings.single,
-        contains('merge latest the base branch'),
+        contains('merge the latest base branch'),
       );
     },
   );
@@ -2777,7 +2777,12 @@ void _resolveBaseCommitDateTests() {
           jsonEncode({
             'data': {
               'r0': {
-                'c0': {'authoredDate': '2026-01-02T00:00:00Z'},
+                'c0': {
+                  'authoredDate': kNow
+                      .toUtc()
+                      .subtract(const Duration(days: 13))
+                      .toIso8601String(),
+                },
               },
             },
           }),
@@ -2804,4 +2809,92 @@ void _resolveBaseCommitDateTests() {
       expect(result.topMyWork.single.warnings, item.warnings);
     },
   );
+
+  test('TriageEngine preserves both refreshed mergeable state and resolved base dates', () async {
+    final fs = MemoryFileSystem();
+    fs.file('/config.yaml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('accounts:\n  - reidbaker\n');
+
+    final staleDate = kNow.toUtc().subtract(const Duration(days: 10));
+    final fetcher = _ConcurrentResolveFetcher(
+      authored: [
+        pr(
+          number: 1,
+          reviewDecision: 'APPROVED',
+          mergeable: 'UNKNOWN',
+          ciStatus: CiStatus.passing,
+          totalCheckCount: 5,
+          baseRefName: 'master',
+          baseRefOid: shaA,
+        ),
+        pr(
+          number: 2,
+          reviewDecision: 'APPROVED',
+          mergeable: 'UNKNOWN',
+          ciStatus: CiStatus.passing,
+          totalCheckCount: 5,
+          baseRefName: 'master',
+          baseRefOid: shaB,
+        ),
+      ],
+      mergeableByNumber: const {1: 'CONFLICTING', 2: 'MERGEABLE'},
+      baseDateByNumber: {1: staleDate, 2: staleDate},
+    );
+
+    final result = await TriageEngine(
+      fs: fs,
+      fetcher: fetcher,
+      classifier: classifier(),
+      teamResolver: _FakeResolver(fs, const {}),
+    ).runTriage(configPath: '/config.yaml', refreshMergeable: true);
+
+    final byNumber = {for (final item in result.myWork) item.pr.number: item};
+    expect(byNumber[1]!.pr.mergeable, 'CONFLICTING');
+    expect(byNumber[1]!.tier, isNot(MyWorkTier.readyToMerge));
+    expect(byNumber[1]!.warnings.single, contains('10 days old'));
+
+    expect(byNumber[2]!.pr.mergeable, 'MERGEABLE');
+    expect(byNumber[2]!.tier, MyWorkTier.readyToMerge);
+    expect(
+      byNumber[2]!.actionPrompt,
+      '[Action: Merge latest master before merging]',
+    );
+    expect(byNumber[2]!.warnings.single, contains('10 days old'));
+  });
+}
+
+class _ConcurrentResolveFetcher extends _FakeFetcher {
+  _ConcurrentResolveFetcher({
+    required super.authored,
+    required this.mergeableByNumber,
+    required this.baseDateByNumber,
+  });
+
+  final Map<int, String> mergeableByNumber;
+  final Map<int, DateTime> baseDateByNumber;
+
+  @override
+  Future<List<PrItem>> refreshUnknownMergeable(
+    List<PrItem> items, {
+    Duration delay = Duration.zero,
+  }) async => [
+    for (final item in items)
+      if (mergeableByNumber[item.number] case final String state)
+        item.withMergeable(state)
+      else
+        item,
+  ];
+
+  @override
+  Future<List<PrItem>> resolveBaseCommitDates(
+    List<PrItem> items, {
+    required Map<String, int> maxBaseCommitAgeDays,
+  }) async => [
+    for (final item in items)
+      if (baseDateByNumber[item.number] case final DateTime date)
+        item.withBaseCommitDate(date)
+      else
+        item,
+  ];
 }

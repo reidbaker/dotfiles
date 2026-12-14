@@ -130,10 +130,11 @@ String? staleBaseCommitWarning({
   if (age < Duration(days: maxDays)) return null;
   final hasBranch = baseRefName != null && baseRefName.isNotEmpty;
   final target = hasBranch ? '$repo/$baseRefName' : repo;
-  final branchLabel = hasBranch ? baseRefName : 'the base branch';
+  final mergeAdvice = hasBranch
+      ? 'merge latest $baseRefName before auto-submit'
+      : 'merge the latest base branch before auto-submit';
   return 'base commit is ${_daysLabel(age.inDays)} old '
-      '(limit: ${_daysLabel(maxDays)} for $target); '
-      'merge latest $branchLabel before auto-submit';
+      '(limit: ${_daysLabel(maxDays)} for $target); $mergeAdvice';
 }
 
 String _daysLabel(int days) => days == 1 ? '1 day' : '$days days';

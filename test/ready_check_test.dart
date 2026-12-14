@@ -772,4 +772,66 @@ void _staleBaseReadyTests() {
     expect(degraded.ready, isTrue);
     expect(degraded.warnings, isEmpty);
   });
+
+  test('ReadyChecker skips the base-commit query for unconfigured repos and branches', () async {
+    for (final (spec, baseRefName, log) in [
+      (flutterSpec, 'flutter-3.41-candidate.0', flutterLog),
+      (_spec, 'main', [ReviewedSha('o/r', _c)]),
+    ]) {
+      final verdict = await ReadyChecker(
+        runner: _noBaseLookupRunner(spec, baseRefName),
+        clock: () => now,
+      ).check(spec, log);
+      expect(verdict.ready, isTrue);
+      expect(verdict.warnings, isEmpty);
+    }
+  });
 }
+
+Future<ProcessResult> Function(String, List<String>) _noBaseLookupRunner(
+  PrSpec spec,
+  String baseRefName,
+) => (String _, List<String> args) async {
+  if (args[1].endsWith('/commits')) {
+    return ProcessResult(
+      0,
+      0,
+      jsonEncode([
+        [
+          {
+            'sha': _c,
+            'parents': [
+              {'sha': _base},
+            ],
+          },
+        ],
+      ]),
+      '',
+    );
+  }
+  if (args.any((a) => a.contains('object(oid:'))) {
+    fail('Unexpected base-commit lookup for ${spec.repo}/$baseRefName');
+  }
+  return ProcessResult(
+    0,
+    0,
+    jsonEncode({
+      'data': {
+        'repository': {
+          'pullRequest': {
+            'author': {'login': 'agent'},
+            'headRefOid': _c,
+            'baseRefName': baseRefName,
+            'baseRefOid': _base,
+            'latestOpinionatedReviews': {'nodes': []},
+            'reviewThreads': {
+              'pageInfo': {'hasNextPage': false},
+              'nodes': [],
+            },
+          },
+        },
+      },
+    }),
+    '',
+  );
+};
