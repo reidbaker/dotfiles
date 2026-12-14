@@ -9,6 +9,7 @@ void main() {
   _configAndScriptInvariantTests();
   _workflowSuccessTests();
   _workflowErrorTests();
+  _postClickConfirmationTests();
 }
 
 void _parseArgsTests() {
@@ -225,7 +226,9 @@ void _configAndScriptInvariantTests() {
         openTabByUrlMatchScript,
         contains('set active tab index of window id wid to origIdx'),
       );
+      expect(runJsScript, contains('exists window id winId'));
       expect(runJsScript, contains('URL guard failed:'));
+      expect(closeTabScript, contains('exists window id winId'));
       expect(closeTabScript, contains('if (id of t as string) is tabId'));
     });
   });
@@ -480,19 +483,122 @@ void _workflowErrorTests() {
       },
     );
 
+    test('stops immediately on URL_MISMATCH and closes tab', () async {
+      final calls = <List<String>>[];
+      await expectLater(
+        runGoogleTesting(
+          config,
+          osaRunner: _fakeRunner(calls, [
+            _ok('100,200,3'),
+            _ok(
+              'URL_MISMATCH:https://github.com/flutter/flutter/pull/1/checks',
+            ),
+            _ok('CLOSED'),
+          ]),
+          pollInterval: Duration.zero,
+          pollCount: 5,
+          out: StringBuffer(),
+        ),
+        throwsA(_hasExit(exitChromeError, 'URL_MISMATCH:')),
+      );
+      expect(calls, hasLength(3), reason: 'must not retry after URL_MISMATCH');
+      expect(calls.last[1], closeTabScript);
+    });
+
+    test('logs cleanup failure without masking primary exception', () async {
+      final calls = <List<String>>[];
+      final out = StringBuffer();
+      await expectLater(
+        runGoogleTesting(
+          config,
+          osaRunner: _fakeRunner(calls, [
+            _ok('100,200,3'),
+            _ok('DISABLED'),
+            _err(1, 'Chrome window gone during cleanup'),
+          ]),
+          pollInterval: Duration.zero,
+          out: out,
+        ),
+        throwsA(_hasExit(exitNotReady, 'disabled')),
+      );
+      expect(calls.last[1], closeTabScript);
+      expect(out.toString(), contains('Cleanup tab: FAILED ('));
+    });
+
+    test('maps malformed open output to exitChromeError', () async {
+      await expectLater(
+        runGoogleTesting(
+          config,
+          osaRunner: _fakeRunner(<List<String>>[], [_ok('bad-output')]),
+          pollInterval: Duration.zero,
+          out: StringBuffer(),
+        ),
+        throwsA(_hasExit(exitChromeError, 'Unexpected osascript output')),
+      );
+    });
+  });
+}
+
+void _postClickConfirmationTests() {
+  group('runGoogleTesting post-click confirmation resilience', () {
+    const config = RunConfig(
+      repo: 'flutter',
+      pr: '198637',
+      checkRunId: '151978678564',
+    );
+
     test(
-      'maps TAB_GONE after click and malformed open output to exitChromeError',
+      'retries transient osascript error during redirect and confirms',
       () async {
+        final calls = <List<String>>[];
+        final out = StringBuffer();
+        await runGoogleTesting(
+          config,
+          osaRunner: _fakeRunner(calls, [
+            _ok('100,200,3'),
+            _ok('CLICKED:check-action-button-Run tests now'),
+            _err(1, 'URL guard failed: transient redirect'),
+            _ok('CONFIRMED'),
+            _ok('CLOSED'),
+          ]),
+          pollInterval: Duration.zero,
+          confirmPollCount: 3,
+          out: out,
+        );
+        expect(calls, hasLength(5));
+        expect(out.toString(), contains('Confirmation result: CONFIRMED'));
+        expect(out.toString(), contains('Cleanup tab: CLOSED'));
+      },
+    );
+
+    test(
+      'maps exhausted post-click osascript errors to exitUnconfirmed',
+      () async {
+        final calls = <List<String>>[];
         await expectLater(
           runGoogleTesting(
             config,
-            osaRunner: _fakeRunner(<List<String>>[], [_ok('bad-output')]),
+            osaRunner: _fakeRunner(calls, [
+              _ok('100,200,3'),
+              _ok('CLICKED:check-action-button-Run tests now'),
+              _err(1, 'transient redirect 1'),
+              _err(1, 'transient redirect 2'),
+              _ok('CLOSED'),
+            ]),
             pollInterval: Duration.zero,
+            confirmPollCount: 2,
             out: StringBuffer(),
           ),
-          throwsA(_hasExit(exitChromeError, 'Unexpected osascript output')),
+          throwsA(_hasExit(exitUnconfirmed, 'last state: CHROME_ERROR:')),
         );
+        expect(calls, hasLength(5));
+        expect(calls.last[1], closeTabScript);
+      },
+    );
 
+    test(
+      'maps post-click TAB_GONE to exitUnconfirmed and stops polling',
+      () async {
         final calls = <List<String>>[];
         await expectLater(
           runGoogleTesting(
@@ -504,10 +610,12 @@ void _workflowErrorTests() {
               _ok('NOT_FOUND'),
             ]),
             pollInterval: Duration.zero,
+            confirmPollCount: 5,
             out: StringBuffer(),
           ),
-          throwsA(_hasExit(exitChromeError, 'tab closed after click')),
+          throwsA(_hasExit(exitUnconfirmed, 'tab closed before confirmation')),
         );
+        expect(calls, hasLength(4), reason: 'must stop polling on TAB_GONE');
         expect(calls.last[1], closeTabScript);
       },
     );

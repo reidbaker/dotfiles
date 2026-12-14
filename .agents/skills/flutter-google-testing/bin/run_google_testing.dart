@@ -355,9 +355,9 @@ Future<void> runGoogleTesting(
     if (confirmResult == 'CONFIRMED') return;
     if (confirmResult == 'TAB_GONE') {
       throw const RunGoogleTestingException(
-        exitChromeError,
-        'Check-run tab closed after click. Check status via gh api before '
-        'retrying.',
+        exitUnconfirmed,
+        'Clicked "$runTestsButtonLabel", but check-run tab closed before '
+        'confirmation was observed. Check gh api before retrying.',
       );
     }
     throw RunGoogleTestingException(
@@ -449,7 +449,12 @@ Future<String> _pollForConfirmation(
   var result = 'NAVIGATING';
   for (var i = 0; i < pollCount; i++) {
     await Future<void>.delayed(pollInterval);
-    result = await _runJs(tab, config, js, runner, allowRunsRedirect: true);
+    try {
+      result = await _runJs(tab, config, js, runner, allowRunsRedirect: true);
+    } on RunGoogleTestingException catch (e) {
+      result = 'CHROME_ERROR: ${e.message}';
+      continue;
+    }
     if (result == 'CONFIRMED' || result == 'TAB_GONE') return result;
   }
   return result;
@@ -656,19 +661,20 @@ on run argv
       set wid to id of w
       repeat with t in tabs of window id wid
         if (URL of t) starts with "https://github.com/" then
+          set login to ""
           try
             set login to execute t javascript loginJs
-            if login is expectedUser then
-              set origIdx to active tab index of window id wid
-              set newT to make new tab at end of tabs of window id wid with properties {URL:targetUrl}
-              set active tab index of window id wid to origIdx
-              return (wid as string) & "," & (id of newT as string) & "," & (origIdx as string)
-            end if
-          on error errMsg
-            if errMsg contains "JavaScript" or errMsg contains "-1743" or errMsg contains "Not authorized" then
-              error errMsg
+          on error errMsg number errNum
+            if errNum is -1743 or errMsg contains "JavaScript" or errMsg contains "-1743" or errMsg contains "Not authorized" then
+              error errMsg number errNum
             end if
           end try
+          if login is expectedUser then
+            set origIdx to active tab index of window id wid
+            set newT to make new tab at end of tabs of window id wid with properties {URL:targetUrl}
+            set active tab index of window id wid to origIdx
+            return (wid as string) & "," & (id of newT as string) & "," & (origIdx as string)
+          end if
         end if
       end repeat
     end repeat
@@ -709,6 +715,7 @@ on run argv
   set allowRuns to (item 6 of argv) is "1"
   set jsCode to item 7 of argv
   tell application "Google Chrome"
+    if not (exists window id winId) then return "TAB_GONE"
     set w to window id winId
     repeat with t in tabs of w
       if (id of t as string) is tabId then
@@ -717,9 +724,16 @@ on run argv
         if u starts with "https://github.com/login" or u starts with "https://github.com/session" then
           return "WRONG_USER:"
         end if
-        set hasCheckParam to (u contains ("?" & checkRunQuery) or u contains ("&" & checkRunQuery)) and (u ends with checkRunQuery or u contains (checkRunQuery & "&") or u contains (checkRunQuery & "#"))
-        set onChecksPage to (u starts with (checksPrefix & "?")) and hasCheckParam
-        set onRunsPage to allowRuns and (u is runsPrefix or u starts with (runsPrefix & "/") or u starts with (runsPrefix & "?") or u starts with (runsPrefix & "#") or u is checksPrefix or u starts with (checksPrefix & "#"))
+        set baseU to u
+        if u contains "#" then
+          set savedDelims to AppleScript's text item delimiters
+          set AppleScript's text item delimiters to "#"
+          set baseU to text item 1 of u
+          set AppleScript's text item delimiters to savedDelims
+        end if
+        set hasCheckParam to (baseU ends with ("?" & checkRunQuery)) or (baseU ends with ("&" & checkRunQuery)) or (baseU contains ("?" & checkRunQuery & "&")) or (baseU contains ("&" & checkRunQuery & "&"))
+        set onChecksPage to (baseU starts with (checksPrefix & "?")) and hasCheckParam
+        set onRunsPage to allowRuns and (baseU is runsPrefix or baseU starts with (runsPrefix & "/") or baseU starts with (runsPrefix & "?") or baseU is checksPrefix)
         if (not onChecksPage) and (not onRunsPage) then
           error "URL guard failed: " & u
         end if
@@ -737,6 +751,7 @@ on run argv
   set tabId to item 2 of argv
   set origIdx to (item 3 of argv) as integer
   tell application "Google Chrome"
+    if not (exists window id winId) then return "NOT_FOUND"
     set w to window id winId
     set activeIdx to active tab index of w
     set tabCount to count of tabs of w
@@ -745,8 +760,10 @@ on run argv
       set u to URL of t
       if (id of t as string) is tabId and (u starts with "https://github.com/" or u is "" or u is "about:blank") then
         close t
-        if activeIdx is i and origIdx <= (count of tabs of w) then
-          set active tab index of w to origIdx
+        if activeIdx is i and (exists window id winId) then
+          if origIdx <= (count of tabs of w) then
+            set active tab index of w to origIdx
+          end if
         end if
         return "CLOSED"
       end if
