@@ -152,6 +152,12 @@ falsify:
 - A newly introduced data structure, model, or repository/interface surface
   (GitHub label, workflow file, CLI flag, config key) duplicates or wraps an
   existing one instead of reusing or extending it.
+- A fallback diagnostic or integrity probe on an error path runs unbounded on
+  large healthy inputs (such as multi-GB databases or repositories) instead of
+  bounding wall-clock work or skipping when the failure originated elsewhere.
+- A change-detection check compares `new != old` against a zero or empty
+  missing-file sentinel, treating file deletion or absence as a valid
+  replacement.
 
 Not a hypothesis: "the error handling could be better." Nothing falsifies that,
 so investigating it produces opinion, not findings.
