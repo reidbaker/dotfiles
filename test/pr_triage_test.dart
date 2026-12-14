@@ -2641,7 +2641,8 @@ void _resolveBaseCommitDateTests() {
   test(
     'makes zero API calls when no PR matches configured thresholds',
     () async {
-      final fetcher = GitHubPrFetcher(runner: _unreachableRunner);
+      final runner = _RecordingRunner();
+      final fetcher = GitHubPrFetcher(runner: runner.call);
       final items = [
         pr(
           number: 1,
@@ -2662,6 +2663,7 @@ void _resolveBaseCommitDateTests() {
         ),
         same(items),
       );
+      expect(runner.calls, isEmpty);
     },
   );
 

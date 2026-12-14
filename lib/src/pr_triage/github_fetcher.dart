@@ -274,7 +274,7 @@ class GitHubPrFetcher {
     try {
       final data = await ghGraphql(_runner, query);
       return _parseBaseCommitBatch(data['data'], repoGroups);
-    } catch (_) {
+    } on Exception catch (_) {
       return const {};
     }
   }
@@ -309,12 +309,17 @@ class GitHubPrFetcher {
       if (repoData is! Map) continue;
       final group = repoGroups[r];
       for (var c = 0; c < group.length; c++) {
-        final raw = repoData['c$c']?['authoredDate']?.toString();
-        final parsed = raw != null ? DateTime.tryParse(raw) : null;
+        final parsed = _authoredDateOf(repoData['c$c']);
         if (parsed != null) out[group[c].key] = parsed;
       }
     }
     return out;
+  }
+
+  static DateTime? _authoredDateOf(Object? commit) {
+    if (commit is! Map) return null;
+    final raw = commit['authoredDate']?.toString();
+    return raw != null ? DateTime.tryParse(raw) : null;
   }
 
   static PrSearchResult _merge(List<PrSearchResult> results) {

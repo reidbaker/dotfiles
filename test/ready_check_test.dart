@@ -690,7 +690,7 @@ void _staleBaseReadyTests() {
     },
   );
 
-  test('ReadyChecker fetches baseCommitDate only for configured repo/branch and degrades on error', () async {
+  test('ReadyChecker fetches baseCommitDate for configured repo/branch and degrades on error', () async {
     Future<ProcessResult> okRunner(String _, List<String> args) async {
       if (args[1].endsWith('/commits')) {
         return ProcessResult(
@@ -778,20 +778,25 @@ void _staleBaseReadyTests() {
       (flutterSpec, 'flutter-3.41-candidate.0', flutterLog),
       (_spec, 'main', [ReviewedSha('o/r', _c)]),
     ]) {
+      var baseLookups = 0;
       final verdict = await ReadyChecker(
-        runner: _noBaseLookupRunner(spec, baseRefName),
+        runner: _countingBaseLookupRunner(
+          baseRefName,
+          onBaseLookup: () => baseLookups++,
+        ),
         clock: () => now,
       ).check(spec, log);
+      expect(baseLookups, 0, reason: '${spec.repo}/$baseRefName');
       expect(verdict.ready, isTrue);
       expect(verdict.warnings, isEmpty);
     }
   });
 }
 
-Future<ProcessResult> Function(String, List<String>) _noBaseLookupRunner(
-  PrSpec spec,
-  String baseRefName,
-) => (String _, List<String> args) async {
+Future<ProcessResult> Function(String, List<String>) _countingBaseLookupRunner(
+  String baseRefName, {
+  required void Function() onBaseLookup,
+}) => (String _, List<String> args) async {
   if (args[1].endsWith('/commits')) {
     return ProcessResult(
       0,
@@ -810,7 +815,8 @@ Future<ProcessResult> Function(String, List<String>) _noBaseLookupRunner(
     );
   }
   if (args.any((a) => a.contains('object(oid:'))) {
-    fail('Unexpected base-commit lookup for ${spec.repo}/$baseRefName');
+    onBaseLookup();
+    return ProcessResult(0, 0, '{"data":{"repository":{"object":null}}}', '');
   }
   return ProcessResult(
     0,
