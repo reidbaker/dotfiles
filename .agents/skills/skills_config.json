@@ -4,6 +4,12 @@
     "complete-do-over",
     "dependabot-android",
     {
+      "name": "flutter-google-testing",
+      "machines": [
+        "mac"
+      ]
+    },
+    {
       "name": "flutter-presubmit-rerun",
       "machines": [
         "mac"
