@@ -83,16 +83,20 @@ Run a falsification pass over each surviving finding:
 
 Drop or downgrade anything that does not survive.
 
-**Inverted falsification bar (new data structures and models):** Normal
-falsification rationalizes structural bloat away. For any newly introduced data
-structure or model (`class`, `struct`, `record`, or `enum`), flip the burden of
-proof: audit it against existing repository types and report it unless
-`Fetched`/`Read` evidence from an independent requirement (linked issue, review
-thread, design doc, or user prompt - not PR self-justification) or
-`Read`/`Deduction` over invariants/boundaries proves an existing type cannot be
-reused or extended. Cite `Read` evidence for the new type and audited
-alternatives (`Major` when reuse or extension is shown; `Minor` or `Question`
-when overlap is unproved or low-cost).
+**Inverted falsification bar (new models and repository/interface surfaces):**
+Normal falsification rationalizes structural bloat away. For any newly
+introduced data structure or model (`class`, `struct`, `record`, or `enum`) or
+repository/interface surface (GitHub label, workflow file, CLI flag, or config
+key), flip the burden of proof: audit it against existing repository types,
+labels (`gh label list`), workflows, flags, and config keys, and report it
+unless `Fetched`/`Read` evidence from an independent requirement (linked issue,
+review thread, design doc, or user prompt - not PR self-justification)
+specifically requires a *new* surface, or `Read`/`Executed`/`Deduction` over
+invariants/boundaries proves an existing one cannot be reused or extended. A
+generic ask ("add a label/flag") does not waive the reuse audit. Cite
+`Read`/`Executed` evidence for the addition and audited alternatives (`Major`
+when reuse or extension is shown; `Minor` or `Question` when overlap is
+unproved or low-cost).
 
 ## Constraints
 
