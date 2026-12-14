@@ -43,6 +43,8 @@ PrSnapshot _pr({
   List<ReviewThread> threads = const [],
   List<ReviewState> opinionatedReviews = const [],
   String author = 'agent',
+  String? baseRefName,
+  DateTime? baseCommitDate,
 }) {
   final list = commits ?? _linear();
   return PrSnapshot(
@@ -51,6 +53,8 @@ PrSnapshot _pr({
     commits: list,
     threads: threads,
     opinionatedReviews: opinionatedReviews,
+    baseRefName: baseRefName,
+    baseCommitDate: baseCommitDate,
   );
 }
 
@@ -68,6 +72,7 @@ void main() {
   group('ThreadComment.excerpt', _excerptTests);
   group('unansweredThreads', _unansweredThreadsTests);
   group('judgeReadiness', _judgeReadinessTests);
+  group('stale base commit warnings', _staleBaseReadyTests);
   group('ReadyChecker', _readyCheckerTests);
 }
 
@@ -602,3 +607,237 @@ void _readyCheckerTests() {
     );
   });
 }
+
+void _staleBaseReadyTests() {
+  final now = DateTime.utc(2026, 1, 15, 10);
+  const flutterSpec = PrSpec('flutter/flutter', 196738);
+  final flutterLog = [ReviewedSha('flutter/flutter', _c)];
+
+  test('stays clean without warnings when base commit is < 7 days old', () {
+    final pr = _pr(
+      baseRefName: 'master',
+      baseCommitDate: now.subtract(const Duration(days: 6, hours: 23)),
+    );
+    final verdict = judgeReadiness(flutterSpec, pr, flutterLog, now: now);
+    expect(verdict.ready, isTrue);
+    expect(verdict.warnings, isEmpty);
+    expect(verdict.report, 'READY flutter/flutter#196738');
+  });
+
+  test('prints a non-blocking WARNING at the 7-day boundary and beyond', () {
+    for (final ageDays in [7, 12]) {
+      final pr = _pr(
+        baseRefName: 'master',
+        baseCommitDate: now.subtract(Duration(days: ageDays)),
+      );
+      final verdict = judgeReadiness(flutterSpec, pr, flutterLog, now: now);
+      expect(verdict.ready, isTrue);
+      expect(verdict.line, 'READY flutter/flutter#196738');
+      expect(verdict.warnings.single, contains('$ageDays days old'));
+      expect(verdict.report.split('\n'), [
+        'READY flutter/flutter#196738',
+        startsWith('  WARNING: base commit is $ageDays days old'),
+      ]);
+    }
+  });
+
+  test('keeps WARNING alongside NOT READY reasons and waiting threads', () {
+    final pr = _pr(
+      baseRefName: 'master',
+      baseCommitDate: now.subtract(const Duration(days: 10)),
+      threads: [
+        ReviewThread(
+          resolved: false,
+          comments: [_comment('matt561', 5, body: 'Fix')],
+        ),
+      ],
+    );
+    final verdict = judgeReadiness(flutterSpec, pr, flutterLog, now: now);
+    expect(verdict.ready, isFalse);
+    expect(verdict.report, contains('NOT READY flutter/flutter#196738'));
+    expect(verdict.report, contains('matt561'));
+    expect(verdict.report, contains('  WARNING: base commit is 10 days old'));
+  });
+
+  test(
+    'skips warning on release branches, unconfigured repos, or missing dates',
+    () {
+      final old = now.subtract(const Duration(days: 30));
+      expect(
+        judgeReadiness(
+          flutterSpec,
+          _pr(baseRefName: 'flutter-3.41-candidate.0', baseCommitDate: old),
+          flutterLog,
+          now: now,
+        ).warnings,
+        isEmpty,
+      );
+      expect(
+        judgeReadiness(_spec, _pr(baseRefName: 'main', baseCommitDate: old), [
+          ReviewedSha('o/r', _c),
+        ], now: now).warnings,
+        isEmpty,
+      );
+      expect(
+        judgeReadiness(
+          flutterSpec,
+          _pr(baseRefName: 'master', baseCommitDate: null),
+          flutterLog,
+          now: now,
+        ).warnings,
+        isEmpty,
+      );
+    },
+  );
+
+  test('ReadyChecker fetches baseCommitDate for configured repo/branch and degrades on error', () async {
+    Future<ProcessResult> okRunner(String _, List<String> args) async {
+      if (args[1].endsWith('/commits')) {
+        return ProcessResult(
+          0,
+          0,
+          jsonEncode([
+            [
+              {
+                'sha': _c,
+                'parents': [
+                  {'sha': _base},
+                ],
+              },
+            ],
+          ]),
+          '',
+        );
+      }
+      final query = args.firstWhere((a) => a.startsWith('query='));
+      if (query.contains('object(oid:')) {
+        return ProcessResult(
+          0,
+          0,
+          jsonEncode({
+            'data': {
+              'repository': {
+                'object': {'authoredDate': '2026-01-01T00:00:00Z'},
+              },
+            },
+          }),
+          '',
+        );
+      }
+      return ProcessResult(
+        0,
+        0,
+        jsonEncode({
+          'data': {
+            'repository': {
+              'pullRequest': {
+                'author': {'login': 'agent'},
+                'headRefOid': _c,
+                'baseRefName': 'master',
+                'baseRefOid': _base,
+                'latestOpinionatedReviews': {'nodes': []},
+                'reviewThreads': {
+                  'pageInfo': {'hasNextPage': false},
+                  'nodes': [],
+                },
+              },
+            },
+          },
+        }),
+        '',
+      );
+    }
+
+    final verdict = await ReadyChecker(
+      runner: okRunner,
+      clock: () => now,
+    ).check(flutterSpec, flutterLog);
+    expect(verdict.ready, isTrue);
+    expect(verdict.warnings.single, contains('14 days old'));
+
+    Future<ProcessResult> failingBaseRunner(
+      String exe,
+      List<String> args,
+    ) async {
+      if (args.any((a) => a.contains('object(oid:'))) {
+        return ProcessResult(0, 1, '', 'HTTP 502');
+      }
+      return okRunner(exe, args);
+    }
+
+    final degraded = await ReadyChecker(
+      runner: failingBaseRunner,
+      clock: () => now,
+    ).check(flutterSpec, flutterLog);
+    expect(degraded.ready, isTrue);
+    expect(degraded.warnings, isEmpty);
+  });
+
+  test('ReadyChecker skips the base-commit query for unconfigured repos and branches', () async {
+    for (final (spec, baseRefName, log) in [
+      (flutterSpec, 'flutter-3.41-candidate.0', flutterLog),
+      (_spec, 'main', [ReviewedSha('o/r', _c)]),
+    ]) {
+      var baseLookups = 0;
+      final verdict = await ReadyChecker(
+        runner: _countingBaseLookupRunner(
+          baseRefName,
+          onBaseLookup: () => baseLookups++,
+        ),
+        clock: () => now,
+      ).check(spec, log);
+      expect(baseLookups, 0, reason: '${spec.repo}/$baseRefName');
+      expect(verdict.ready, isTrue);
+      expect(verdict.warnings, isEmpty);
+    }
+  });
+}
+
+Future<ProcessResult> Function(String, List<String>) _countingBaseLookupRunner(
+  String baseRefName, {
+  required void Function() onBaseLookup,
+}) => (String _, List<String> args) async {
+  if (args[1].endsWith('/commits')) {
+    return ProcessResult(
+      0,
+      0,
+      jsonEncode([
+        [
+          {
+            'sha': _c,
+            'parents': [
+              {'sha': _base},
+            ],
+          },
+        ],
+      ]),
+      '',
+    );
+  }
+  if (args.any((a) => a.contains('object(oid:'))) {
+    onBaseLookup();
+    return ProcessResult(0, 0, '{"data":{"repository":{"object":null}}}', '');
+  }
+  return ProcessResult(
+    0,
+    0,
+    jsonEncode({
+      'data': {
+        'repository': {
+          'pullRequest': {
+            'author': {'login': 'agent'},
+            'headRefOid': _c,
+            'baseRefName': baseRefName,
+            'baseRefOid': _base,
+            'latestOpinionatedReviews': {'nodes': []},
+            'reviewThreads': {
+              'pageInfo': {'hasNextPage': false},
+              'nodes': [],
+            },
+          },
+        },
+      },
+    }),
+    '',
+  );
+};

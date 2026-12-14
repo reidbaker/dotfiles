@@ -107,6 +107,17 @@ non_pr_checks:
   - tree-status
   - Check Code Freeze
 
+# Maximum base-commit age in calendar days before auto-submit rejects a PR,
+# keyed by "owner/repo/branch" (or "owner/repo" for all branches). Mirrors
+# stale_pr_protection_in_days_for_base_refs in
+# flutter/.github/autosubmit/autosubmit.yml. Listing your own replaces these
+# defaults; {} turns the check off.
+max_base_commit_age_days:
+  flutter/flutter/main: 7
+  flutter/flutter/master: 7
+  flutter/cocoon/main: 30
+  flutter/cocoon/master: 30
+
 # Also search "assignee:" alongside "review-requested:". Off by default
 # because it doubles the query count and returns nothing on Flutter repos.
 search_assignee: false

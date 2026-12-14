@@ -97,10 +97,20 @@ class TriageEngine {
     final limit = limitOverride ?? config.queryLimit;
     final queues = await _fetchQueues(config, limit, prSpecs);
 
-    final (myPrs, reviewPrs) = await _resolveMergeable(
-      queues.authored,
-      queues.review,
-      enabled: refreshMergeable,
+    final ((resolvedAuthored, reviewPrs), authoredWithBaseDates) = await (
+      _resolveMergeable(
+        queues.authored,
+        queues.review,
+        enabled: refreshMergeable,
+      ),
+      fetcher.resolveBaseCommitDates(
+        queues.authored,
+        maxBaseCommitAgeDays: config.maxBaseCommitAgeDays,
+      ),
+    ).wait;
+    final myPrs = _mergeBaseCommitDates(
+      resolvedAuthored,
+      authoredWithBaseDates,
     );
 
     final (myWork, reviewQueue) = classifier.classifyAll(
@@ -191,6 +201,19 @@ class TriageEngine {
       refreshed.sublist(authored.length),
     );
   }
+
+  /// Combines [mergeableResolved] and [baseDatesResolved], which are parallel
+  /// copies of the same authored PR list updated concurrently.
+  static List<PrItem> _mergeBaseCommitDates(
+    List<PrItem> mergeableResolved,
+    List<PrItem> baseDatesResolved,
+  ) => [
+    for (var i = 0; i < mergeableResolved.length; i++)
+      if (baseDatesResolved[i].baseCommitDate case final DateTime date)
+        mergeableResolved[i].withBaseCommitDate(date)
+      else
+        mergeableResolved[i],
+  ];
 
   /// Stores the org membership cache next to the config so a per-user config
   /// directory keeps its own cache.

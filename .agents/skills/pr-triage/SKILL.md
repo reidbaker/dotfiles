@@ -65,11 +65,25 @@ any other commenter, or whose comments could not all be read, always count.
 "Unresolved threads" in My Work below means threads that count under this
 rule.
 
+**Stale base commits.** Repositories configured in `max_base_commit_age_days`
+(default `kDefaultMaxBaseCommitAgeDays` in
+`lib/src/pr_triage/models/triage_config.dart`, mirroring
+`stale_pr_protection_in_days_for_base_refs` in
+`flutter/.github/autosubmit/autosubmit.yml`) reject `autosubmit` when the PR's
+base commit (`baseRefOid` / REST `base.sha` author date) reaches or exceeds the
+configured calendar-day limit for its target branch (release/cherry-pick
+branches not listed in the map are unaffected; `{}` disables the check). When a
+primary My Work PR hits this limit, `pr_triage` adds a warning to `warnings`
+and `reason`; on **Ready to Merge**, it also replaces `[Action: Merge]` with
+`[Action: Merge latest <baseRef> before merging]` so the author merges the base
+branch before applying `autosubmit`.
+
 ### 1. My Work (Authored Pull Requests)
 1. **Ready to Merge**: Approved, CI positively green, zero unresolved threads,
    not merge-blocked, not draft. A PR whose only red checks are
    `non_pr_checks` does not qualify; see tier 2.
-   * *Action*: `[Action: Merge]`
+   * *Action*: `[Action: Merge]` (or `[Action: Merge latest <baseRef> before merging]`
+     when the base commit is stale)
 2. **Waiting on CI/CD Task / Action Required**: An author action is needed
    before CI can run or finish, or the PR is held by repository state. Three
    causes: the repository gates presubmits behind a trigger label (see
@@ -198,11 +212,14 @@ incomplete run announces itself.
 
 * `top_my_work` and `top_review_queue`: flat compact references (`item['number']`,
   `item['repo']`, `item['title']`, `item['url']`, `item['tier_name']`,
-  `item['action_prompt']`, `item['reason']`, `item['business_days_elapsed']`),
-  sorted by tier rank, then by days elapsed descending.
+  `item['action_prompt']`, `item['reason']`, `item['business_days_elapsed']`,
+  plus optional `item['warnings']` when non-empty), sorted by tier rank, then
+  by days elapsed descending.
 * `my_work` and `review_queue`: full lists where PR metadata is nested under
-  `item['pr']` (`item['pr']['number']`, `item['pr']['url']`, etc.) alongside
-  top-level `tier_name`, `action_prompt`, and `reason`.
+  `item['pr']` (`item['pr']['number']`, `item['pr']['url']`,
+  `item['pr']['base_ref_name']`, `item['pr']['base_commit_date']`, etc.)
+  alongside top-level `tier_name`, `action_prompt`, `reason`, and optional
+  `warnings`.
 * `truncated`: true when GitHub had more matches than `query_limit` returned.
   Say so in the report rather than presenting a partial queue as complete.
 * `warnings`: non-fatal problems worth repeating to the user.
@@ -261,7 +278,7 @@ Do not call the round done until a run exits 0.
 
 ```bash
 (cd ~/devconfig && dart run bin/pr_triage.dart --ready --agent <login> \
-  --pr <owner/repo#N>[,<owner/repo#N>] [--ignore-author <login>] [--review-log <path>])
+  --pr <owner/repo#N>[,<owner/repo#N>] [--ignore-author <login>] [--review-log <path>] [--config <path>])
 ```
 
 `--agent` is required. Answerers are `--agent` and the `--ignore-author`
@@ -292,6 +309,13 @@ How to answer: judge each thread and push any fix it needs. Then, when the user
 you work for spoke last, reply in the thread with the fix SHA, or say that no
 change is needed. When another human spoke last, draft the reply for the user
 to post; that thread waits until it is resolved.
+
+When the PR's base commit meets or exceeds `max_base_commit_age_days` (from
+`--config`, auto-discovered `config.yaml`, or `kDefaultMaxBaseCommitAgeDays` in
+`lib/src/pr_triage/models/triage_config.dart`), `--ready` prints an indented
+`WARNING:` line under the verdict without changing `READY` or the exit code: a
+PR can still be ready for human review even though its base branch must be
+merged before `auto-submit` will land it.
 
 Not checked: PR-level comments, review bodies without `CHANGES_REQUESTED`, and
 conflict fixes inside merge commits (review those by hand). PRs with 250+
