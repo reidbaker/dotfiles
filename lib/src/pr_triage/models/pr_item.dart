@@ -142,6 +142,9 @@ class PrItem {
     required this.updatedAt,
     required this.createdAt,
     this.headCommitDate,
+    this.baseRefName,
+    this.baseRefOid,
+    this.baseCommitDate,
     this.lastReviewRequestedAt,
     this.latestReviews = const [],
     this.allReviews = const [],
@@ -201,6 +204,13 @@ class PrItem {
       headCommitDate: _parseDate(
         json['headCommitDate'] ?? json['head_commit_date'],
       ),
+      baseRefName: _nonEmptyString(
+        json['baseRefName'] ?? json['base_ref_name'],
+      ),
+      baseRefOid: _nonEmptyString(json['baseRefOid'] ?? json['base_ref_oid']),
+      baseCommitDate: _parseDate(
+        json['baseCommitDate'] ?? json['base_commit_date'],
+      ),
       lastReviewRequestedAt: _parseDate(
         json['lastReviewRequestedAt'] ?? json['last_review_requested_at'],
       ),
@@ -256,6 +266,17 @@ class PrItem {
   /// Commit date of the head commit; the only reliable "new work exists"
   /// signal. [updatedAt] moves on label edits and bot comments.
   final DateTime? headCommitDate;
+
+  /// Name of the target branch (e.g. `master`, `main`, `flutter-3.41-candidate.0`).
+  final String? baseRefName;
+
+  /// Full 40-character SHA of the PR's base commit (GitHub's `baseRefOid` /
+  /// REST `base.sha`). Used to resolve [baseCommitDate].
+  final String? baseRefOid;
+
+  /// Author date of the PR's base commit ([baseRefOid]), matching the timestamp
+  /// checked by `flutter/cocoon`'s `BaseCommitDateAllowed` validation.
+  final DateTime? baseCommitDate;
   final DateTime? lastReviewRequestedAt;
 
   /// At most one review per author, as returned by GitHub's `latestReviews`.
@@ -276,14 +297,20 @@ class PrItem {
   bool get isApproved => reviewDecision == 'APPROVED';
 
   /// Returns a copy of this PR with [mergeable] updated.
-  PrItem withMergeable(String mergeable) => PrItem(
+  PrItem withMergeable(String mergeable) => _copyWith(mergeable: mergeable);
+
+  /// Returns a copy of this PR with [baseCommitDate] updated.
+  PrItem withBaseCommitDate(DateTime baseCommitDate) =>
+      _copyWith(baseCommitDate: baseCommitDate);
+
+  PrItem _copyWith({String? mergeable, DateTime? baseCommitDate}) => PrItem(
     number: number,
     title: title,
     url: url,
     repo: repo,
     author: author,
     isDraft: isDraft,
-    mergeable: mergeable,
+    mergeable: mergeable ?? this.mergeable,
     reviewDecision: reviewDecision,
     ciStatus: ciStatus,
     totalCheckCount: totalCheckCount,
@@ -296,6 +323,9 @@ class PrItem {
     updatedAt: updatedAt,
     createdAt: createdAt,
     headCommitDate: headCommitDate,
+    baseRefName: baseRefName,
+    baseRefOid: baseRefOid,
+    baseCommitDate: baseCommitDate ?? this.baseCommitDate,
     lastReviewRequestedAt: lastReviewRequestedAt,
     latestReviews: latestReviews,
     allReviews: allReviews,
@@ -398,6 +428,12 @@ class PrItem {
   static DateTime? _parseDate(dynamic value) {
     if (value == null) return null;
     return DateTime.tryParse(value.toString());
+  }
+
+  static String? _nonEmptyString(dynamic value) {
+    if (value == null) return null;
+    final trimmed = value.toString().trim();
+    return trimmed.isEmpty ? null : trimmed;
   }
 
   static List<List<String>> _extractThreadParticipants(dynamic json) {
@@ -569,6 +605,8 @@ class PrItem {
     'updated_at': updatedAt.toIso8601String(),
     'created_at': createdAt.toIso8601String(),
     'head_commit_date': headCommitDate?.toIso8601String(),
+    'base_ref_name': baseRefName,
+    'base_commit_date': baseCommitDate?.toIso8601String(),
     'last_review_requested_at': lastReviewRequestedAt?.toIso8601String(),
     'latest_reviews': latestReviews.map((r) => r.toJson()).toList(),
     'requested_reviewers': requestedReviewers,

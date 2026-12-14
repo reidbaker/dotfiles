@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../github_cli.dart' show ghGraphql;
-import '../github_names.dart' show isPrNumber, isRepoName;
+import '../github_names.dart' show isFullSha, isPrNumber, isRepoName;
 import '../process_runner.dart';
 import 'models/pr_item.dart';
 import 'models/triage_config.dart';
@@ -193,6 +193,128 @@ class GitHubPrFetcher {
     } catch (_) {
       return const {};
     }
+  }
+
+  /// Resolves [PrItem.baseCommitDate] (the base commit's author date) for PRs
+  /// whose `(repo, baseRefName)` matches [maxBaseCommitAgeDays].
+  ///
+  /// GitHub's GraphQL `PullRequest` type exposes `baseRefOid` (identical to
+  /// REST `base.sha`, which `flutter/cocoon`'s `BaseCommitDateAllowed` checks),
+  /// but does not expose the base commit object directly (`baseRef.target` is
+  /// the current branch tip, not the PR's base commit). Lookups are
+  /// deduplicated and batched in groups of 25; errors degrade gracefully so a
+  /// secondary lookup failure never breaks triage.
+  Future<List<PrItem>> resolveBaseCommitDates(
+    List<PrItem> items, {
+    required Map<String, int> maxBaseCommitAgeDays,
+  }) async {
+    final targets = _collectBaseCommitTargets(items, maxBaseCommitAgeDays);
+    if (targets.isEmpty) return items;
+
+    final resolved = <String, DateTime>{};
+    for (var start = 0; start < targets.length; start += 25) {
+      final batch = targets.skip(start).take(25).toList();
+      resolved.addAll(await _queryBaseCommitDates(batch));
+    }
+    if (resolved.isEmpty) return items;
+
+    return [
+      for (final item in items)
+        if (_baseCommitKey(item) case final String key
+            when resolved[key] != null)
+          item.withBaseCommitDate(resolved[key]!)
+        else
+          item,
+    ];
+  }
+
+  static List<({String repo, String oid, String key})>
+  _collectBaseCommitTargets(
+    List<PrItem> items,
+    Map<String, int> maxBaseCommitAgeDays,
+  ) {
+    final seen = <String>{};
+    final targets = <({String repo, String oid, String key})>[];
+    for (final item in items) {
+      if (item.baseCommitDate != null) continue;
+      if (maxBaseCommitAgeDaysForRef(
+            maxBaseCommitAgeDays,
+            item.repo,
+            item.baseRefName,
+          ) ==
+          null) {
+        continue;
+      }
+      final key = _baseCommitKey(item);
+      if (key == null || !seen.add(key)) continue;
+      targets.add((
+        repo: item.repo,
+        oid: item.baseRefOid!.toLowerCase(),
+        key: key,
+      ));
+    }
+    return targets;
+  }
+
+  static String? _baseCommitKey(PrItem item) {
+    final oid = item.baseRefOid?.toLowerCase();
+    if (oid == null || !isFullSha(oid) || !isRepoName(item.repo)) return null;
+    return '${item.repo.toLowerCase()}#$oid';
+  }
+
+  Future<Map<String, DateTime>> _queryBaseCommitDates(
+    List<({String repo, String oid, String key})> batch,
+  ) async {
+    final byRepo = <String, List<({String repo, String oid, String key})>>{};
+    for (final target in batch) {
+      byRepo.putIfAbsent(target.repo.toLowerCase(), () => []).add(target);
+    }
+    final repoGroups = byRepo.values.toList();
+    final query = _buildBaseCommitBatchQuery(repoGroups);
+    try {
+      final data = await ghGraphql(_runner, query);
+      return _parseBaseCommitBatch(data['data'], repoGroups);
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static String _buildBaseCommitBatchQuery(
+    List<List<({String repo, String oid, String key})>> repoGroups,
+  ) {
+    final repoFields = <String>[];
+    for (var r = 0; r < repoGroups.length; r++) {
+      final group = repoGroups[r];
+      final parts = group.first.repo.split('/');
+      final commitFields = [
+        for (var c = 0; c < group.length; c++)
+          'c$c: object(oid: "${group[c].oid}") { ... on Commit { authoredDate } }',
+      ].join(' ');
+      repoFields.add(
+        'r$r: repository(owner: "${parts[0]}", name: "${parts[1]}") '
+        '{ $commitFields }',
+      );
+    }
+    return '{${repoFields.join(' ')}}';
+  }
+
+  static Map<String, DateTime> _parseBaseCommitBatch(
+    Object? payload,
+    List<List<({String repo, String oid, String key})>> repoGroups,
+  ) {
+    if (payload is! Map) return const {};
+    final out = <String, DateTime>{};
+    for (var r = 0; r < repoGroups.length; r++) {
+      final repoData = payload['r$r'];
+      if (repoData is! Map) continue;
+      final group = repoGroups[r];
+      for (var c = 0; c < group.length; c++) {
+        final raw = repoData['c$c']?['authoredDate']?.toString();
+        final parsed = raw != null ? DateTime.tryParse(raw) : null;
+        if (parsed != null) out[group[c].key] = parsed;
+      }
+    }
+    return out;
   }
 
   static PrSearchResult _merge(List<PrSearchResult> results) {
@@ -393,6 +515,8 @@ query($searchQuery: String!, $limit: Int!) {
         isDraft
         mergeable
         reviewDecision
+        baseRefName
+        baseRefOid
         updatedAt
         createdAt
         repository { nameWithOwner }

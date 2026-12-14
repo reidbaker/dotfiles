@@ -23,12 +23,16 @@ final _commitsJson = jsonEncode([
 String _threadsPayload({
   String author = 'agent',
   List<(String, String)> comments = const [],
+  String? baseRefName,
+  String? baseRefOid,
 }) => jsonEncode({
   'data': {
     'repository': {
       'pullRequest': {
         'author': {'login': author},
         'headRefOid': _head,
+        'baseRefName': ?baseRefName,
+        'baseRefOid': ?baseRefOid,
         'reviewThreads': {
           'pageInfo': {'hasNextPage': false},
           'nodes': [
@@ -61,6 +65,8 @@ Future<_CliResult> _runInProcess(
   List<String> args, {
   required MemoryFileSystem fs,
   required String threadsJson,
+  String? baseCommitJson,
+  DateTime Function()? clock,
   String? agent = 'agent',
   bool readyFlag = true,
 }) async {
@@ -73,25 +79,32 @@ Future<_CliResult> _runInProcess(
       ...args,
     ],
     fs: fs,
-    runner: (exe, a) async => ProcessResult(
-      0,
-      0,
-      a.length > 1 && a[1] == 'graphql' ? threadsJson : _commitsJson,
-      '',
-    ),
+    runner: (exe, a) async {
+      if (a.length > 1 && a[1] == 'graphql') {
+        final isBaseLookup = a.any((arg) => arg.contains('object(oid:'));
+        return ProcessResult(
+          0,
+          0,
+          isBaseLookup ? (baseCommitJson ?? '{}') : threadsJson,
+          '',
+        );
+      }
+      return ProcessResult(0, 0, _commitsJson, '');
+    },
     out: out,
     err: err,
     homeDir: '/home/agent',
+    clock: clock,
   );
   return (exitCode: code, stdout: out.toString(), stderr: err.toString());
 }
 
-String _writeLog(MemoryFileSystem fs, String sha) {
+String _writeLog(MemoryFileSystem fs, String sha, {String repo = 'o/r'}) {
   const path = '/logs/review-log.jsonl';
   fs.file(path)
     ..createSync(recursive: true)
     ..writeAsStringSync(
-      '${jsonEncode({'event': 'review', 'skill': 'adversarial-review', 'repo': 'o/r', 'reviewed_sha': sha})}\n',
+      '${jsonEncode({'event': 'review', 'skill': 'adversarial-review', 'repo': repo, 'reviewed_sha': sha})}\n',
     );
   return path;
 }
@@ -305,6 +318,72 @@ void main() {
     expect(payload['review_queue'], hasLength(1));
     expect(payload['top_my_work'], isEmpty);
     expect(payload['top_review_queue'], isEmpty);
+  });
+
+  test('warns on stale base commit in --ready without changing exit code and honours --config', () async {
+    final now = DateTime.utc(2026, 1, 15, 10);
+    final staleThreads = _threadsPayload(
+      baseRefName: 'master',
+      baseRefOid: 'e' * 40,
+    );
+    final staleBase = jsonEncode({
+      'data': {
+        'repository': {
+          'object': {'authoredDate': '2026-01-03T10:00:00Z'},
+        },
+      },
+    });
+    final log = _writeLog(fs, _head, repo: 'flutter/flutter');
+
+    final warned = await _runInProcess(
+      ['--pr', 'flutter/flutter#196738', '--review-log', log],
+      fs: fs,
+      threadsJson: staleThreads,
+      baseCommitJson: staleBase,
+      clock: () => now,
+    );
+    expect(warned.exitCode, 0, reason: warned.stderr);
+    expect(warned.stdout, contains('READY flutter/flutter#196738\n'));
+    expect(warned.stdout, contains('  WARNING: base commit is 12 days old'));
+
+    fs.file('/disabled.yaml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('accounts: [agent]\nmax_base_commit_age_days: {}\n');
+    final silenced = await _runInProcess(
+      [
+        '--pr',
+        'flutter/flutter#196738',
+        '--review-log',
+        log,
+        '--config',
+        '/disabled.yaml',
+      ],
+      fs: fs,
+      threadsJson: staleThreads,
+      baseCommitJson: staleBase,
+      clock: () => now,
+    );
+    expect(silenced.exitCode, 0);
+    expect(silenced.stdout, 'READY flutter/flutter#196738\n');
+
+    fs.file('/bad.yaml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('max_base_commit_age_days: nope\n');
+    final badConfig = await _runInProcess(
+      [
+        '--pr',
+        'flutter/flutter#196738',
+        '--review-log',
+        log,
+        '--config',
+        '/bad.yaml',
+      ],
+      fs: fs,
+      threadsJson: staleThreads,
+      clock: () => now,
+    );
+    expect(badConfig.exitCode, 64);
+    expect(badConfig.stderr, contains('Invalid --config'));
   });
 
   test('subprocess smoke test: bin/pr_triage.dart --ready prints READY and exits 0', () async {

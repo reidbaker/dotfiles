@@ -9,6 +9,9 @@ import '../github_names.dart' show isPrNumber, isRepoName;
 import '../process_runner.dart';
 import '../skill_config_path.dart' show findSkillConfig;
 import 'github_fetcher.dart';
+import 'models/triage_config.dart'
+    show TriageConfig, kDefaultMaxBaseCommitAgeDays;
+import 'pr_classifier.dart';
 import 'ready_check.dart';
 import 'team_resolver.dart';
 import 'thread_scanner.dart';
@@ -23,6 +26,7 @@ Future<int> runPrTriageCli(
   StringSink? out,
   StringSink? err,
   String? homeDir,
+  DateTime Function()? clock,
 }) async {
   final outSink = out ?? stdout;
   final errSink = err ?? stderr;
@@ -49,6 +53,7 @@ Future<int> runPrTriageCli(
     out: outSink,
     err: errSink,
     homeDir: homeDir ?? Platform.environment['HOME'],
+    clock: clock,
   );
 }
 
@@ -59,6 +64,7 @@ Future<int> _dispatch(
   required StringSink out,
   required StringSink err,
   String? homeDir,
+  DateTime Function()? clock,
 }) async {
   final threads = opts.flag('threads');
   final ready = opts.flag('ready');
@@ -77,6 +83,7 @@ Future<int> _dispatch(
       out: out,
       err: err,
       homeDir: homeDir,
+      clock: clock,
     );
   }
   return _runTriage(
@@ -86,6 +93,7 @@ Future<int> _dispatch(
     out: out,
     err: err,
     homeDir: homeDir,
+    clock: clock,
   );
 }
 
@@ -96,6 +104,7 @@ Future<int> _runTriage(
   required StringSink out,
   required StringSink err,
   String? homeDir,
+  DateTime Function()? clock,
 }) async {
   final parsed = _parseTriageOptions(opts, err);
   if (parsed == null) return 64;
@@ -107,6 +116,7 @@ Future<int> _runTriage(
   final triageEngine = TriageEngine(
     fs: fs,
     fetcher: GitHubPrFetcher(runner: runner),
+    classifier: PrClassifier(clock: clock),
     teamResolver: TeamResolver(fs: fs, runner: runner),
   );
   try {
@@ -173,7 +183,9 @@ ArgParser _buildPrTriageParser() => ArgParser()
         'open inline review thread whose last human comment is not from '
         '--agent or --ignore-author, and no human CHANGES_REQUESTED review. '
         'Each waiting thread is printed with who spoke last, an excerpt, and '
-        'how to answer it. Exits 1 if any PR is not ready.',
+        'how to answer it. Prints a non-blocking WARNING when the base commit '
+        'meets or exceeds max_base_commit_age_days. Exits 1 if any PR is not '
+        'ready.',
   )
   ..addOption(
     'review-log',
@@ -300,6 +312,7 @@ Future<int> _runReady(
   StringSink? out,
   StringSink? err,
   String? homeDir,
+  DateTime Function()? clock,
 }) async {
   final outSink = out ?? stdout;
   final errSink = err ?? stderr;
@@ -317,16 +330,59 @@ Future<int> _runReady(
     errSink.writeln('--ready needs --review-log when HOME is not set.');
     return 64;
   }
+  final maxBaseAgeDays = _loadReadyBaseAgeLimits(
+    fs,
+    opts.option('config'),
+    resolvedHome,
+    errSink,
+  );
+  if (maxBaseAgeDays == null) return 64;
   final log = _readReviewLog(fs, logPath, errSink);
   final answerers = {agent, ...opts.multiOption('ignore-author')};
-  final ready = ReadyChecker(runner: runner);
+  final ready = ReadyChecker(runner: runner, clock: clock);
   var allReady = true;
   for (final spec in specs) {
-    final verdict = await ready.check(spec, log, answerers: answerers);
+    final verdict = await ready.check(
+      spec,
+      log,
+      answerers: answerers,
+      maxBaseCommitAgeDays: maxBaseAgeDays,
+    );
     outSink.writeln(verdict.report);
     allReady = allReady && verdict.ready;
   }
   return allReady ? 0 : 1;
+}
+
+/// Loads `max_base_commit_age_days` for `--ready` from an explicit `--config`
+/// or an auto-discovered `config.yaml`, falling back to
+/// [kDefaultMaxBaseCommitAgeDays]. Returns null only when an explicit
+/// `--config` file fails to parse.
+Map<String, int>? _loadReadyBaseAgeLimits(
+  FileSystem fs,
+  String? explicitConfig,
+  String? homeDir,
+  StringSink err,
+) {
+  final path =
+      explicitConfig ?? findSkillConfig(fs, 'pr-triage', homeDir: homeDir);
+  if (path == null) return kDefaultMaxBaseCommitAgeDays;
+  final file = fs.file(path);
+  if (!file.existsSync()) {
+    if (explicitConfig != null) err.writeln('warning: no config at $path');
+    return kDefaultMaxBaseCommitAgeDays;
+  }
+  try {
+    return TriageConfig.fromYamlString(file.readAsStringSync())
+        .maxBaseCommitAgeDays;
+  } on FormatException catch (e) {
+    if (explicitConfig != null) {
+      err.writeln('Invalid --config at $path: ${e.message}');
+      return null;
+    }
+    err.writeln('warning: ignoring invalid config at $path: ${e.message}');
+    return kDefaultMaxBaseCommitAgeDays;
+  }
 }
 
 List<PrSpec>? _parseReadyPrSpecs(ArgResults opts, StringSink err) {

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dotfiles/src/pr_triage/github_fetcher.dart';
@@ -37,6 +38,9 @@ PrItem pr({
   List<String> labels = const [],
   DateTime? createdAt,
   DateTime? headCommitDate,
+  String? baseRefName,
+  String? baseRefOid,
+  DateTime? baseCommitDate,
   DateTime? lastReviewRequestedAt,
   List<PrReview> latestReviews = const [],
   List<PrReview> allReviews = const [],
@@ -65,6 +69,9 @@ PrItem pr({
     updatedAt: created,
     createdAt: created,
     headCommitDate: headCommitDate,
+    baseRefName: baseRefName,
+    baseRefOid: baseRefOid,
+    baseCommitDate: baseCommitDate,
     lastReviewRequestedAt: lastReviewRequestedAt,
     latestReviews: latestReviews,
     allReviews: allReviews,
@@ -2157,6 +2164,10 @@ agent_accounts: []
     });
   });
 
+  group('Base commit staleness config and matching', _staleBaseConfigTests);
+  group('My Work: stale base commit warning', _staleBaseClassifierTests);
+  group('GitHubPrFetcher.resolveBaseCommitDates', _resolveBaseCommitDateTests);
+
   group('Tier ranks', () {
     test('ReviewQueueTier preserves canonical priority order and ranks', () {
       expect(ReviewQueueTier.values.map((t) => t.name).toList(), [
@@ -2268,4 +2279,529 @@ class _RecordingRunner {
     calls.add(args);
     return ProcessResult(0, 0, response, '');
   }
+}
+
+void _staleBaseConfigTests() {
+  test('reads max_base_commit_age_days with defaults and empty override', () {
+    final defaults = TriageConfig.fromYamlString('accounts: [me]');
+    expect(defaults.maxBaseCommitAgeDays, kDefaultMaxBaseCommitAgeDays);
+    expect(
+      defaults.toJson()['max_base_commit_age_days'],
+      kDefaultMaxBaseCommitAgeDays,
+    );
+
+    final custom = TriageConfig.fromYamlString('''
+accounts: [me]
+max_base_commit_age_days:
+  flutter/packages/main: 10
+  org/repo: 14
+''');
+    expect(custom.maxBaseCommitAgeDays, {
+      'flutter/packages/main': 10,
+      'org/repo': 14,
+    });
+    expect(
+      custom.withTeamMembers(['x']).maxBaseCommitAgeDays,
+      custom.maxBaseCommitAgeDays,
+    );
+
+    final camel = TriageConfig.fromYamlString(
+      'accounts: [me]\nmaxBaseCommitAgeDays:\n  org/repo/main: 5\n',
+    );
+    expect(camel.maxBaseCommitAgeDays, {'org/repo/main': 5});
+
+    // Explicit empty map turns the check off instead of restoring defaults.
+    final disabled = TriageConfig.fromYamlString(
+      'accounts: [me]\nmax_base_commit_age_days: {}\n',
+    );
+    expect(disabled.maxBaseCommitAgeDays, isEmpty);
+  });
+
+  test('rejects malformed max_base_commit_age_days entries', () {
+    for (final yaml in [
+      'accounts: [me]\nmax_base_commit_age_days: 7\n',
+      'accounts: [me]\nmax_base_commit_age_days:\n  flutter: 7\n',
+      'accounts: [me]\nmax_base_commit_age_days:\n  flutter/flutter/: 7\n',
+      'accounts: [me]\nmax_base_commit_age_days:\n  flutter/flutter/main: 0\n',
+      'accounts: [me]\nmax_base_commit_age_days:\n  flutter/flutter/main: -2\n',
+      'accounts: [me]\nmax_base_commit_age_days:\n  flutter/flutter/main: "7"\n',
+    ]) {
+      expect(
+        () => TriageConfig.fromYamlString(yaml),
+        throwsA(isA<FormatException>()),
+        reason: yaml,
+      );
+    }
+  });
+
+  test('matches exact repo/branch first and falls back to repo-wide limit', () {
+    const config = TriageConfig(
+      accounts: ['me'],
+      maxBaseCommitAgeDays: {
+        'flutter/flutter/master': 7,
+        'flutter/flutter': 14,
+        'org/repo/release/1.0': 21,
+      },
+    );
+    expect(config.maxBaseCommitAgeDaysFor('Flutter/Flutter', 'master'), 7);
+    expect(config.maxBaseCommitAgeDaysFor('flutter/flutter', 'other'), 14);
+    expect(config.maxBaseCommitAgeDaysFor('flutter/flutter', null), 14);
+    expect(config.maxBaseCommitAgeDaysFor('org/repo', 'release/1.0'), 21);
+    expect(config.maxBaseCommitAgeDaysFor('org/repo', 'main'), isNull);
+    expect(
+      kConfig.maxBaseCommitAgeDaysFor(
+        'flutter/flutter',
+        'flutter-3.41-candidate.0',
+      ),
+      isNull,
+    );
+    expect(kConfig.maxBaseCommitAgeDaysFor('flutter/packages', 'main'), isNull);
+    expect(kConfig.maxBaseCommitAgeDaysFor('flutter/cocoon', 'main'), 30);
+  });
+}
+
+void _staleBaseClassifierTests() {
+  PrItem readyPr({
+    String repo = 'flutter/flutter',
+    String? baseRefName = 'master',
+    DateTime? baseCommitDate,
+  }) => pr(
+    repo: repo,
+    reviewDecision: 'APPROVED',
+    ciStatus: CiStatus.passing,
+    totalCheckCount: 12,
+    baseRefName: baseRefName,
+    baseCommitDate: baseCommitDate,
+  );
+
+  test('is clean when base commit is newer than 7 days', () {
+    final item = classifier().classifyMyWork(
+      readyPr(
+        baseCommitDate: kNow.subtract(
+          const Duration(days: 6, hours: 23, minutes: 59, seconds: 59),
+        ),
+      ),
+      kConfig,
+    );
+    expect(item.tier, MyWorkTier.readyToMerge);
+    expect(item.actionPrompt, '[Action: Merge]');
+    expect(item.warnings, isEmpty);
+    expect(item.reason, isNot(contains('base commit')));
+    expect(item.toJson().containsKey('warnings'), isFalse);
+    expect(item.toRefJson().containsKey('warnings'), isFalse);
+  });
+
+  test('warns at the exact 7-day boundary, matching cocoon', () {
+    final item = classifier().classifyMyWork(
+      readyPr(baseCommitDate: kNow.subtract(const Duration(days: 7))),
+      kConfig,
+    );
+    expect(item.tier, MyWorkTier.readyToMerge);
+    expect(item.actionPrompt, '[Action: Merge latest master before merging]');
+    expect(item.warnings.single, contains('7 days old'));
+    expect(
+      item.warnings.single,
+      contains('limit: 7 days for flutter/flutter/master'),
+    );
+    expect(item.reason, contains('warning: base commit is 7 days old'));
+  });
+
+  test(
+    'warns when base commit is older than 7 days and serializes warnings',
+    () {
+      final baseDate = kNow.toUtc().subtract(
+        const Duration(days: 12, hours: 3),
+      );
+      final item = classifier().classifyMyWork(
+        readyPr(baseCommitDate: baseDate),
+        kConfig,
+      );
+      expect(item.tier, MyWorkTier.readyToMerge);
+      expect(item.actionPrompt, '[Action: Merge latest master before merging]');
+      expect(item.warnings.single, contains('12 days old'));
+      expect(item.toJson()['warnings'], item.warnings);
+      expect(item.toRefJson()['warnings'], item.warnings);
+      expect(item.pr.toJson()['base_ref_name'], 'master');
+      expect(item.pr.toJson()['base_commit_date'], baseDate.toIso8601String());
+    },
+  );
+
+  test('warns on other My Work tiers without replacing their action', () {
+    final item = classifier().classifyMyWork(
+      pr(
+        author: 'reidbaker-agent',
+        reviewDecision: 'REVIEW_REQUIRED',
+        ciStatus: CiStatus.passing,
+        totalCheckCount: 5,
+        baseRefName: 'master',
+        baseCommitDate: kNow.subtract(const Duration(days: 9)),
+      ),
+      kConfig,
+    );
+    expect(item.tier, MyWorkTier.awaitingOwnReview);
+    expect(item.actionPrompt, '[Action: Review & approve agent PR]');
+    expect(item.warnings.single, contains('9 days old'));
+    expect(item.reason, contains('base commit is 9 days old'));
+  });
+
+  test('warns on clean drafts ready for review', () {
+    final item = classifier().classifyMyWork(
+      pr(
+        isDraft: true,
+        ciStatus: CiStatus.passing,
+        totalCheckCount: 5,
+        baseRefName: 'master',
+        baseCommitDate: kNow.subtract(const Duration(days: 8)),
+      ),
+      kConfig,
+    );
+    expect(item.tier, MyWorkTier.draftReadyForReview);
+    expect(item.warnings.single, contains('8 days old'));
+  });
+
+  test(
+    'does not warn on unconfigured repos, release branches, or missing dates',
+    () {
+      final old = kNow.subtract(const Duration(days: 40));
+      final cases = [
+        readyPr(baseRefName: 'flutter-3.41-candidate.0', baseCommitDate: old),
+        readyPr(
+          repo: 'flutter/packages',
+          baseRefName: 'main',
+          baseCommitDate: old,
+        ),
+        readyPr(
+          repo: 'dart-lang/sdk',
+          baseRefName: 'main',
+          baseCommitDate: old,
+        ),
+        readyPr(baseRefName: 'master', baseCommitDate: null),
+        readyPr(
+          repo: 'flutter/cocoon',
+          baseRefName: 'main',
+          baseCommitDate: kNow.subtract(const Duration(days: 29)),
+        ),
+      ];
+      for (final candidate in cases) {
+        final item = classifier().classifyMyWork(candidate, kConfig);
+        expect(
+          item.warnings,
+          isEmpty,
+          reason: '${candidate.repo}/${candidate.baseRefName}',
+        );
+        expect(item.actionPrompt, '[Action: Merge]');
+      }
+    },
+  );
+
+  test(
+    'warns on flutter/cocoon at 30 days and supports repo-wide fallback',
+    () {
+      final cocoon = classifier().classifyMyWork(
+        readyPr(
+          repo: 'flutter/cocoon',
+          baseRefName: 'main',
+          baseCommitDate: kNow.subtract(const Duration(days: 30)),
+        ),
+        kConfig,
+      );
+      expect(
+        cocoon.warnings.single,
+        contains('limit: 30 days for flutter/cocoon/main'),
+      );
+
+      const repoWide = TriageConfig(
+        accounts: ['reidbaker'],
+        maxBaseCommitAgeDays: {'flutter/packages': 7},
+      );
+      final noBranch = classifier().classifyMyWork(
+        readyPr(
+          repo: 'flutter/packages',
+          baseRefName: null,
+          baseCommitDate: kNow.subtract(const Duration(days: 8)),
+        ),
+        repoWide,
+      );
+      expect(
+        noBranch.actionPrompt,
+        '[Action: Update branch from base before merging]',
+      );
+      expect(
+        noBranch.warnings.single,
+        contains('merge latest the base branch'),
+      );
+    },
+  );
+
+  test('respects pr_overrides annotations and demotions', () {
+    const config = TriageConfig(
+      accounts: ['reidbaker'],
+      prOverrides: {
+        'flutter/flutter#1': PrOverride(note: 'Needs release note'),
+        'flutter/flutter#2': PrOverride(action: '[Action: Custom]'),
+        'flutter/flutter#3': PrOverride(demote: true, note: 'POC'),
+      },
+    );
+    final old = kNow.subtract(const Duration(days: 10));
+
+    final noted = classifier().classifyMyWork(
+      pr(
+        number: 1,
+        reviewDecision: 'APPROVED',
+        ciStatus: CiStatus.passing,
+        totalCheckCount: 3,
+        baseRefName: 'master',
+        baseCommitDate: old,
+      ),
+      config,
+    );
+    expect(noted.actionPrompt, '[Action: Merge latest master before merging]');
+    expect(noted.warnings, hasLength(1));
+    expect(noted.reason, contains('Annotated: Needs release note'));
+
+    final customAction = classifier().classifyMyWork(
+      pr(
+        number: 2,
+        reviewDecision: 'APPROVED',
+        ciStatus: CiStatus.passing,
+        totalCheckCount: 3,
+        baseRefName: 'master',
+        baseCommitDate: old,
+      ),
+      config,
+    );
+    expect(customAction.actionPrompt, '[Action: Custom]');
+    expect(customAction.warnings, hasLength(1));
+
+    final demoted = classifier().classifyMyWork(
+      pr(number: 3, baseRefName: 'master', baseCommitDate: old),
+      config,
+    );
+    expect(demoted.tier, MyWorkTier.forkOrPoc);
+    expect(demoted.warnings, isEmpty);
+  });
+}
+
+void _resolveBaseCommitDateTests() {
+  final shaA = 'a' * 40;
+  final shaB = 'b' * 40;
+
+  test('deduplicates targets, skips unconfigured repos/branches, and resolves dates', () async {
+    final calls = <List<String>>[];
+    Future<ProcessResult> runner(String exe, List<String> args) async {
+      calls.add(args);
+      return ProcessResult(
+        0,
+        0,
+        jsonEncode({
+          'data': {
+            'r0': {
+              'c0': {'authoredDate': '2026-01-01T00:00:00Z'},
+              'c1': {'authoredDate': '2026-01-12T00:00:00Z'},
+            },
+          },
+        }),
+        '',
+      );
+    }
+
+    final fetcher = GitHubPrFetcher(runner: runner);
+    final resolved = await fetcher.resolveBaseCommitDates([
+      pr(number: 1, baseRefName: 'master', baseRefOid: shaA),
+      pr(number: 2, baseRefName: 'master', baseRefOid: shaA.toUpperCase()),
+      pr(number: 3, baseRefName: 'main', baseRefOid: shaB),
+      pr(
+        number: 4,
+        baseRefName: 'flutter-3.41-candidate.0',
+        baseRefOid: 'c' * 40,
+      ),
+      pr(
+        number: 5,
+        repo: 'flutter/packages',
+        baseRefName: 'main',
+        baseRefOid: 'd' * 40,
+      ),
+      pr(number: 6, baseRefName: 'master', baseRefOid: 'not-a-sha'),
+    ], maxBaseCommitAgeDays: kDefaultMaxBaseCommitAgeDays);
+
+    expect(calls, hasLength(1));
+    final queryArg = calls.single.firstWhere((a) => a.startsWith('query='));
+    expect(queryArg, contains(shaA));
+    expect(queryArg, contains(shaB));
+    expect(queryArg, isNot(contains('c' * 40)));
+    expect(queryArg, isNot(contains('d' * 40)));
+    expect(resolved[0].baseCommitDate, DateTime.utc(2026, 1, 1));
+    expect(resolved[1].baseCommitDate, DateTime.utc(2026, 1, 1));
+    expect(resolved[2].baseCommitDate, DateTime.utc(2026, 1, 12));
+    expect(resolved[3].baseCommitDate, isNull);
+    expect(resolved[4].baseCommitDate, isNull);
+    expect(resolved[5].baseCommitDate, isNull);
+  });
+
+  test(
+    'makes zero API calls when no PR matches configured thresholds',
+    () async {
+      final fetcher = GitHubPrFetcher(runner: _unreachableRunner);
+      final items = [
+        pr(
+          number: 1,
+          repo: 'dart-lang/sdk',
+          baseRefName: 'main',
+          baseRefOid: shaA,
+        ),
+        pr(
+          number: 2,
+          baseRefName: 'master',
+          baseCommitDate: DateTime.utc(2026, 1, 1),
+        ),
+      ];
+      expect(
+        await fetcher.resolveBaseCommitDates(
+          items,
+          maxBaseCommitAgeDays: kDefaultMaxBaseCommitAgeDays,
+        ),
+        same(items),
+      );
+    },
+  );
+
+  test('degrades gracefully when the GraphQL lookup fails', () async {
+    Future<ProcessResult> failingRunner(String _, List<String> _) async =>
+        ProcessResult(0, 1, '', 'HTTP 502');
+    final fetcher = GitHubPrFetcher(runner: failingRunner);
+    final items = [pr(number: 1, baseRefName: 'master', baseRefOid: shaA)];
+    final resolved = await fetcher.resolveBaseCommitDates(
+      items,
+      maxBaseCommitAgeDays: kDefaultMaxBaseCommitAgeDays,
+    );
+    expect(resolved.single.baseCommitDate, isNull);
+  });
+
+  test('batches more than 25 unique targets across GraphQL requests', () async {
+    var callCount = 0;
+    Future<ProcessResult> runner(String exe, List<String> args) async {
+      callCount++;
+      final queryArg = args.firstWhere((a) => a.startsWith('query='));
+      final matches = RegExp(r'c(\d+):').allMatches(queryArg);
+      return ProcessResult(
+        0,
+        0,
+        jsonEncode({
+          'data': {
+            'r0': {
+              for (final m in matches)
+                'c${m.group(1)}': {'authoredDate': '2026-01-01T00:00:00Z'},
+            },
+          },
+        }),
+        '',
+      );
+    }
+
+    final items = [
+      for (var i = 0; i < 27; i++)
+        pr(
+          number: i + 1,
+          baseRefName: 'master',
+          baseRefOid: i.toRadixString(16).padLeft(40, '0'),
+        ),
+    ];
+    final resolved = await GitHubPrFetcher(runner: runner)
+        .resolveBaseCommitDates(
+          items,
+          maxBaseCommitAgeDays: kDefaultMaxBaseCommitAgeDays,
+        );
+    expect(callCount, 2);
+    expect(
+      resolved.every((p) => p.baseCommitDate == DateTime.utc(2026, 1, 1)),
+      isTrue,
+    );
+  });
+
+  test(
+    'TriageEngine resolves base commit dates and surfaces stale warnings',
+    () async {
+      final fs = MemoryFileSystem();
+      fs.file('/config.yaml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync('accounts:\n  - reidbaker\n');
+
+      Future<ProcessResult> runner(String exe, List<String> args) async {
+        final queryArg = args.firstWhere((a) => a.startsWith('query='));
+        if (queryArg.contains('search(query:')) {
+          return ProcessResult(
+            0,
+            0,
+            jsonEncode({
+              'data': {
+                'search': {
+                  'issueCount': 1,
+                  'nodes': [
+                    {
+                      'number': 196738,
+                      'title': 'Plugin build types',
+                      'url': 'https://github.com/flutter/flutter/pull/196738',
+                      'repository': {'nameWithOwner': 'flutter/flutter'},
+                      'author': {'login': 'reidbaker'},
+                      'isDraft': false,
+                      'mergeable': 'MERGEABLE',
+                      'reviewDecision': 'APPROVED',
+                      'baseRefName': 'master',
+                      'baseRefOid': shaA,
+                      'createdAt': '2026-01-01T00:00:00Z',
+                      'updatedAt': '2026-01-14T00:00:00Z',
+                      'commits': {
+                        'nodes': [
+                          {
+                            'commit': {
+                              'committedDate': '2026-01-14T00:00:00Z',
+                              'statusCheckRollup': {
+                                'state': 'SUCCESS',
+                                'contexts': {'totalCount': 5, 'nodes': []},
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            }),
+            '',
+          );
+        }
+        return ProcessResult(
+          0,
+          0,
+          jsonEncode({
+            'data': {
+              'r0': {
+                'c0': {'authoredDate': '2026-01-02T00:00:00Z'},
+              },
+            },
+          }),
+          '',
+        );
+      }
+
+      final result =
+          await TriageEngine(
+            fs: fs,
+            fetcher: GitHubPrFetcher(runner: runner),
+            classifier: classifier(),
+            teamResolver: _FakeResolver(fs, const {}),
+          ).runTriage(
+            configPath: '/config.yaml',
+            prSpecs: [PrSpec.parse('flutter/flutter#196738')],
+            refreshMergeable: false,
+          );
+
+      final item = result.myWork.single;
+      expect(item.tier, MyWorkTier.readyToMerge);
+      expect(item.actionPrompt, '[Action: Merge latest master before merging]');
+      expect(item.warnings.single, contains('13 days old'));
+      expect(result.topMyWork.single.warnings, item.warnings);
+    },
+  );
 }

@@ -3,9 +3,14 @@ import 'dart:io';
 
 import '../github_cli.dart'
     show flattenSlurpedPages, ghGraphql, ghJson, nextPageCursor;
-import '../github_names.dart' show isBotAccount, loginOf;
+import '../github_names.dart' show isBotAccount, isFullSha, loginOf;
 import '../process_runner.dart';
 import 'github_fetcher.dart' show PrSpec;
+import 'models/triage_config.dart'
+    show
+        kDefaultMaxBaseCommitAgeDays,
+        maxBaseCommitAgeDaysForRef,
+        staleBaseCommitWarning;
 
 /// A commit that an `adversarial-review` pass covered, as logged in the
 /// review log.
@@ -158,6 +163,8 @@ class PrSnapshot {
     required this.commits,
     required this.threads,
     this.opinionatedReviews = const [],
+    this.baseRefName,
+    this.baseCommitDate,
   });
 
   final String author;
@@ -167,6 +174,12 @@ class PrSnapshot {
   final List<PrCommit> commits;
   final List<ReviewThread> threads;
   final List<ReviewState> opinionatedReviews;
+
+  /// Target branch name (e.g. `master`), used to match staleness thresholds.
+  final String? baseRefName;
+
+  /// Author date of the PR's base commit (`baseRefOid` / REST `base.sha`).
+  final DateTime? baseCommitDate;
 }
 
 /// The GitHub REST API lists at most this many commits for a pull request.
@@ -242,7 +255,12 @@ List<String> _changesRequestedBy(PrSnapshot pr, Set<String> answerers) {
 
 /// The result of `--ready` for one pull request.
 class ReadyVerdict {
-  const ReadyVerdict(this.spec, this.reasons, {this.waiting = const []});
+  const ReadyVerdict(
+    this.spec,
+    this.reasons, {
+    this.waiting = const [],
+    this.warnings = const [],
+  });
 
   final PrSpec spec;
 
@@ -252,6 +270,10 @@ class ReadyVerdict {
   /// The last comment of each thread that waits for an answer.
   final List<ThreadComment> waiting;
 
+  /// Non-blocking warnings (such as a stale base commit that auto-submit will
+  /// reject) printed under the verdict line without changing [ready].
+  final List<String> warnings;
+
   bool get ready => reasons.isEmpty;
 
   /// `READY <pr>` or `NOT READY <pr>: <reasons>`.
@@ -259,11 +281,13 @@ class ReadyVerdict {
       ready ? 'READY $spec' : 'NOT READY $spec: ${reasons.join('; ')}';
 
   /// [line], then one line per waiting thread with who spoke last and what
-  /// they said, then what the agent does about those threads.
+  /// they said, then what the agent does about those threads, then any
+  /// non-blocking warnings.
   String get report => [
     line,
     for (final c in waiting) '  - ${c.author} at ${c.url}: "${c.excerpt}"',
     if (waiting.isNotEmpty) '  $_waitingAdvice',
+    for (final w in warnings) '  WARNING: $w',
   ].join('\n');
 }
 
@@ -281,6 +305,8 @@ ReadyVerdict judgeReadiness(
   PrSnapshot pr,
   List<ReviewedSha> log, {
   Set<String> answerers = const {},
+  Map<String, int> maxBaseCommitAgeDays = kDefaultMaxBaseCommitAgeDays,
+  DateTime? now,
 }) {
   final reasons = <String>[];
   final reviewReason = _reviewReason(spec, pr, log);
@@ -297,7 +323,19 @@ ReadyVerdict judgeReadiness(
   if (blockers.isNotEmpty) {
     reasons.add('changes requested by ${_listSome(blockers)}');
   }
-  return ReadyVerdict(spec, reasons, waiting: waiting);
+  final staleWarning = staleBaseCommitWarning(
+    repo: spec.repo,
+    baseRefName: pr.baseRefName,
+    baseCommitDate: pr.baseCommitDate,
+    limits: maxBaseCommitAgeDays,
+    now: now ?? DateTime.now(),
+  );
+  return ReadyVerdict(
+    spec,
+    reasons,
+    waiting: waiting,
+    warnings: [?staleWarning],
+  );
 }
 
 String? _reviewReason(PrSpec spec, PrSnapshot pr, List<ReviewedSha> log) {
@@ -334,27 +372,42 @@ String _listSome(List<String> items, {int max = 5}) {
 
 /// Fetches pull request data for `--ready` with the `gh` CLI.
 class ReadyChecker {
-  ReadyChecker({ProcessRunner? runner}) : _runner = runner ?? Process.run;
+  ReadyChecker({ProcessRunner? runner, this.clock})
+    : _runner = runner ?? Process.run;
 
   final ProcessRunner _runner;
+  final DateTime Function()? clock;
 
   /// Fetches [spec] and judges it. A fetch failure is a not-ready verdict.
   Future<ReadyVerdict> check(
     PrSpec spec,
     List<ReviewedSha> log, {
     Set<String> answerers = const {},
+    Map<String, int> maxBaseCommitAgeDays = kDefaultMaxBaseCommitAgeDays,
   }) async {
     final PrSnapshot pr;
     try {
-      pr = await fetch(spec);
+      pr = await fetch(spec, maxBaseCommitAgeDays: maxBaseCommitAgeDays);
     } on Object catch (e) {
       return ReadyVerdict(spec, ['fetch or parse failed: $e']);
     }
-    return judgeReadiness(spec, pr, log, answerers: answerers);
+    return judgeReadiness(
+      spec,
+      pr,
+      log,
+      answerers: answerers,
+      maxBaseCommitAgeDays: maxBaseCommitAgeDays,
+      now: clock?.call(),
+    );
   }
 
-  /// Reads the commits (REST) and review threads (GraphQL) of [spec].
-  Future<PrSnapshot> fetch(PrSpec spec) async {
+  /// Reads the commits (REST) and review threads (GraphQL) of [spec], plus the
+  /// base commit's author date when [maxBaseCommitAgeDays] configures a limit
+  /// for `(spec.repo, baseRefName)`.
+  Future<PrSnapshot> fetch(
+    PrSpec spec, {
+    Map<String, int> maxBaseCommitAgeDays = kDefaultMaxBaseCommitAgeDays,
+  }) async {
     final commitPages = await ghJson(_runner, [
       'api',
       'repos/${spec.repo}/pulls/${spec.number}/commits',
@@ -370,13 +423,52 @@ class ReadyChecker {
       threads.addAll(page.threads);
       cursor = page.nextCursor;
     }
+    final baseCommitDate = await _maybeFetchBaseCommitDate(
+      spec,
+      first.baseRefName,
+      first.baseRefOid,
+      maxBaseCommitAgeDays,
+    );
     return PrSnapshot(
       author: first.author ?? '',
       headSha: first.headSha ?? '',
       commits: commits,
       threads: threads,
       opinionatedReviews: first.opinionatedReviews,
+      baseRefName: first.baseRefName,
+      baseCommitDate: baseCommitDate,
     );
+  }
+
+  Future<DateTime?> _maybeFetchBaseCommitDate(
+    PrSpec spec,
+    String? baseRefName,
+    String? baseRefOid,
+    Map<String, int> maxBaseCommitAgeDays,
+  ) async {
+    final oid = baseRefOid?.toLowerCase();
+    if (oid == null || !isFullSha(oid)) return null;
+    if (maxBaseCommitAgeDaysForRef(
+          maxBaseCommitAgeDays,
+          spec.repo,
+          baseRefName,
+        ) ==
+        null) {
+      return null;
+    }
+    final [owner, name] = spec.repo.split('/');
+    try {
+      final data = await ghGraphql(
+        _runner,
+        _baseCommitDateQuery,
+        variables: {'owner': owner, 'name': name, 'oid': oid},
+      );
+      final raw = data['data']?['repository']?['object']?['authoredDate']
+          ?.toString();
+      return raw != null ? DateTime.tryParse(raw) : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<Object?> _threadPage(PrSpec spec, String? cursor) {
@@ -399,6 +491,8 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
     pullRequest(number: $number) {
       author { login }
       headRefOid
+      baseRefName
+      baseRefOid
       latestOpinionatedReviews(first: 100) {
         nodes { state author { login __typename } }
       }
@@ -411,6 +505,15 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
           }
         }
       }
+    }
+  }
+}''';
+
+  static const String _baseCommitDateQuery = r'''
+query($owner: String!, $name: String!, $oid: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      ... on Commit { authoredDate }
     }
   }
 }''';
@@ -430,6 +533,8 @@ List<PrCommit> _parseCommitPages(Object? pages) => [
 typedef ThreadPage = ({
   String? author,
   String? headSha,
+  String? baseRefName,
+  String? baseRefOid,
   List<ReviewState> opinionatedReviews,
   List<ReviewThread> threads,
   String? nextCursor,
@@ -446,6 +551,8 @@ ThreadPage parseThreadPage(Object? data) {
   return (
     author: pr['author']?['login'] as String?,
     headSha: pr['headRefOid'] as String?,
+    baseRefName: pr['baseRefName'] as String?,
+    baseRefOid: pr['baseRefOid'] as String?,
     opinionatedReviews: [
       for (final r
           in (pr['latestOpinionatedReviews']?['nodes'] as List?) ?? const [])

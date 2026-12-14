@@ -165,6 +165,7 @@ class TriagedItem {
     required this.businessDaysElapsed,
     this.actionOverride,
     this.isPrimary = true,
+    this.warnings = const [],
   });
 
   final PrItem pr;
@@ -176,6 +177,10 @@ class TriagedItem {
   /// Set when a `pr_overrides` entry supplies a bespoke action string.
   final String? actionOverride;
   final bool isPrimary;
+
+  /// Non-blocking per-PR warnings (for example, a base commit old enough to be
+  /// rejected by auto-submit).
+  final List<String> warnings;
 
   String get tierName => tier.displayName;
   int get tierRank => tier.rank;
@@ -194,6 +199,7 @@ class TriagedItem {
     'action_prompt': actionPrompt,
     'reason': reason,
     'business_days_elapsed': businessDaysElapsed,
+    if (warnings.isNotEmpty) 'warnings': warnings,
   };
 
   Map<String, dynamic> toJson() => {
@@ -206,5 +212,6 @@ class TriagedItem {
     'reason': reason,
     'business_days_elapsed': businessDaysElapsed,
     'is_primary': isPrimary,
+    if (warnings.isNotEmpty) 'warnings': warnings,
   };
 }

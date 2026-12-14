@@ -52,8 +52,18 @@ class PrClassifier {
     if (scoped != null) return scoped;
 
     final ci = _PrCi.of(pr, config);
+    final staleBase = staleBaseCommitWarning(
+      repo: pr.repo,
+      baseRefName: pr.baseRefName,
+      baseCommitDate: pr.baseCommitDate,
+      limits: config.maxBaseCommitAgeDays,
+      now: _now,
+    );
     if (pr.isDraft) {
-      return _annotate(_draftItem(pr, ci, config, days), override);
+      return _annotate(
+        _withStaleBaseWarning(_draftItem(pr, ci, config, days), staleBase),
+        override,
+      );
     }
 
     final candidates = <TriagedItem>[
@@ -66,7 +76,10 @@ class PrClassifier {
       ?_checkSubstantialFeedback(pr, config, days),
       _reviewAgeItem(pr, config, days),
     ];
-    return _annotate(_lowestRank(candidates), override);
+    return _annotate(
+      _withStaleBaseWarning(_lowestRank(candidates), staleBase),
+      override,
+    );
   }
 
   /// Classifies an incoming review request or assignment.
@@ -645,7 +658,33 @@ class PrClassifier {
         businessDaysElapsed: item.businessDaysElapsed,
         actionOverride: item.actionOverride,
         isPrimary: item.isPrimary,
+        warnings: item.warnings,
       );
+
+  /// Attaches a stale-base-commit warning to a My Work item, replacing the
+  /// default `[Action: Merge]` on [MyWorkTier.readyToMerge] so the author is
+  /// told to merge the latest base branch before auto-submit rejects the PR.
+  static TriagedItem _withStaleBaseWarning(TriagedItem item, String? warning) {
+    if (warning == null) return item;
+    final actionOverride = item.tier == MyWorkTier.readyToMerge
+        ? _staleMergeAction(item.pr.baseRefName)
+        : item.actionOverride;
+    return TriagedItem(
+      pr: item.pr,
+      queue: item.queue,
+      tier: item.tier,
+      reason: '${item.reason}; warning: $warning',
+      businessDaysElapsed: item.businessDaysElapsed,
+      actionOverride: actionOverride,
+      isPrimary: item.isPrimary,
+      warnings: [...item.warnings, warning],
+    );
+  }
+
+  static String _staleMergeAction(String? baseRefName) =>
+      (baseRefName != null && baseRefName.isNotEmpty)
+      ? '[Action: Merge latest $baseRefName before merging]'
+      : '[Action: Update branch from base before merging]';
 
   /// Tier 12. The request reached you only through a team.
   TriagedItem _teamOnlyItem(PrItem pr, int days, _ReviewSignals s) {
@@ -773,6 +812,7 @@ class PrClassifier {
       businessDaysElapsed: item.businessDaysElapsed,
       actionOverride: override.action ?? item.actionOverride,
       isPrimary: item.isPrimary,
+      warnings: item.warnings,
     );
   }
 

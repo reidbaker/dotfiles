@@ -1,6 +1,8 @@
 import 'package:file/file.dart';
 import 'package:yaml/yaml.dart';
 
+import '../../github_names.dart' show isRepoName;
+
 /// Default labels that mean "CI cannot proceed until something external
 /// resolves". Sourced from the actual label registries of `flutter/flutter`
 /// and `flutter/packages`.
@@ -56,6 +58,85 @@ const Map<String, String> _kDefaultPresubmitTriggers = {
   'flutter/flutter': 'CICD',
   'flutter/packages': 'CICD',
 };
+
+/// Default maximum base-commit age in calendar days before auto-submit rejects
+/// a PR, keyed by `owner/repo/branch` (or `owner/repo` for all branches).
+///
+/// Mirrors `stale_pr_protection_in_days_for_base_refs` in
+/// `flutter/.github/autosubmit/autosubmit.yml`.
+const Map<String, int> kDefaultMaxBaseCommitAgeDays = {
+  'flutter/flutter/main': 7,
+  'flutter/flutter/master': 7,
+  'flutter/cocoon/main': 30,
+  'flutter/cocoon/master': 30,
+};
+
+/// Splits a `max_base_commit_age_days` key into lowercase `owner/repo` and an
+/// optional exact branch name. Returns null for malformed keys.
+(String repo, String? branch)? _splitBaseRefKey(String rawKey) {
+  final key = rawKey.trim();
+  final firstSlash = key.indexOf('/');
+  if (firstSlash <= 0) return null;
+  final secondSlash = key.indexOf('/', firstSlash + 1);
+  if (secondSlash == -1) {
+    return isRepoName(key) ? (key.toLowerCase(), null) : null;
+  }
+  final repo = key.substring(0, secondSlash);
+  final branch = key.substring(secondSlash + 1);
+  if (!isRepoName(repo) || branch.isEmpty) return null;
+  return (repo.toLowerCase(), branch);
+}
+
+/// Returns the maximum allowed base-commit age in calendar days for [repo]
+/// targeting [baseRef], or null when [limits] configures no threshold for it.
+///
+/// Matches an exact `owner/repo/branch` entry first ([repo] case-insensitively,
+/// [baseRef] exactly), then falls back to a repo-wide `owner/repo` entry.
+int? maxBaseCommitAgeDaysForRef(
+  Map<String, int> limits,
+  String repo,
+  String? baseRef,
+) {
+  final repoLower = repo.trim().toLowerCase();
+  final branch = (baseRef != null && baseRef.isNotEmpty) ? baseRef : null;
+  int? repoFallback;
+  for (final entry in limits.entries) {
+    final parsed = _splitBaseRefKey(entry.key);
+    if (parsed == null || parsed.$1 != repoLower) continue;
+    if (branch != null && parsed.$2 == branch) return entry.value;
+    if (parsed.$2 == null) repoFallback ??= entry.value;
+  }
+  return repoFallback;
+}
+
+/// Returns a human-readable warning when a PR's base commit has reached or
+/// exceeded the configured age limit for [repo] and [baseRefName], or null when
+/// fresh, unconfigured, or [baseCommitDate] is unknown.
+///
+/// Mirrors `flutter/cocoon`'s `BaseCommitDateAllowed`, which uses calendar days
+/// (`Duration(days: maxDays)`) against the base commit's author date and
+/// rejects commits at or beyond the boundary (`!date.isAfter(now - limit)`).
+String? staleBaseCommitWarning({
+  required String repo,
+  required String? baseRefName,
+  required DateTime? baseCommitDate,
+  required Map<String, int> limits,
+  required DateTime now,
+}) {
+  if (baseCommitDate == null) return null;
+  final maxDays = maxBaseCommitAgeDaysForRef(limits, repo, baseRefName);
+  if (maxDays == null || maxDays <= 0) return null;
+  final age = now.toUtc().difference(baseCommitDate.toUtc());
+  if (age < Duration(days: maxDays)) return null;
+  final hasBranch = baseRefName != null && baseRefName.isNotEmpty;
+  final target = hasBranch ? '$repo/$baseRefName' : repo;
+  final branchLabel = hasBranch ? baseRefName : 'the base branch';
+  return 'base commit is ${_daysLabel(age.inDays)} old '
+      '(limit: ${_daysLabel(maxDays)} for $target); '
+      'merge latest $branchLabel before auto-submit';
+}
+
+String _daysLabel(int days) => days == 1 ? '1 day' : '$days days';
 
 /// GitHub's hard cap on the `search` connection's `first` argument.
 /// Exceeding it returns `EXCESSIVE_PAGINATION` and fails the whole query.
@@ -144,6 +225,7 @@ class TriageConfig {
     this.staleCoReviewerBusinessDays = 10,
     this.mentionWindowBusinessDays = 10,
     this.nonPrChecks = kDefaultNonPrChecks,
+    this.maxBaseCommitAgeDays = kDefaultMaxBaseCommitAgeDays,
   });
 
   static List<String> _mergeAgentAccounts(
@@ -229,6 +311,7 @@ class TriageConfig {
         'mentionWindowBusinessDays',
       ], 10),
       nonPrChecks: _nonPrChecks(map),
+      maxBaseCommitAgeDays: _extractMaxBaseCommitAgeDays(map),
     );
   }
 
@@ -301,6 +384,10 @@ class TriageConfig {
   /// failure on one of these never counts as the PR's CI failing.
   final List<String> nonPrChecks;
 
+  /// Maximum base-commit age in calendar days before auto-submit rejects a PR,
+  /// keyed by `owner/repo/branch` (or `owner/repo` for all branches).
+  final Map<String, int> maxBaseCommitAgeDays;
+
   /// Returns a copy with [logins] merged into [teamMembers].
   TriageConfig withTeamMembers(Iterable<String> logins) {
     final merged = {
@@ -328,6 +415,7 @@ class TriageConfig {
       staleCoReviewerBusinessDays: staleCoReviewerBusinessDays,
       mentionWindowBusinessDays: mentionWindowBusinessDays,
       nonPrChecks: nonPrChecks,
+      maxBaseCommitAgeDays: maxBaseCommitAgeDays,
     );
   }
 
@@ -376,6 +464,11 @@ class TriageConfig {
     final lower = checkName.trim().toLowerCase();
     return nonPrChecks.any((c) => c.trim().toLowerCase() == lower);
   }
+
+  /// Returns the maximum allowed base-commit age in calendar days for [repo]
+  /// targeting [baseRef], or null when no limit is configured.
+  int? maxBaseCommitAgeDaysFor(String repo, String? baseRef) =>
+      maxBaseCommitAgeDaysForRef(maxBaseCommitAgeDays, repo, baseRef);
 
   /// Returns the presubmit trigger label for [repo], or null when the
   /// repository does not gate CI behind a label.
@@ -486,6 +579,41 @@ class TriageConfig {
       _optionalStringList(map, const ['non_pr_checks', 'nonPrChecks']) ??
       kDefaultNonPrChecks;
 
+  /// Parses `max_base_commit_age_days`. An explicit empty map `{}` turns the
+  /// feature off instead of falling back to [kDefaultMaxBaseCommitAgeDays].
+  static Map<String, int> _extractMaxBaseCommitAgeDays(YamlMap map) {
+    final raw = _firstNonNull(map, const [
+      'max_base_commit_age_days',
+      'maxBaseCommitAgeDays',
+    ]);
+    if (raw == null) return kDefaultMaxBaseCommitAgeDays;
+    if (raw is! Map) {
+      throw FormatException(
+        'max_base_commit_age_days: expected a map of "owner/repo[/branch]: '
+        'days", got "$raw" (${raw.runtimeType}).',
+      );
+    }
+    final result = <String, int>{};
+    for (final entry in raw.entries) {
+      final key = entry.key.toString().trim();
+      final value = entry.value;
+      if (_splitBaseRefKey(key) == null) {
+        throw FormatException(
+          'max_base_commit_age_days: invalid key "$key". Expected '
+          '"owner/repo/branch" or "owner/repo".',
+        );
+      }
+      if (value is! int || value <= 0) {
+        throw FormatException(
+          'max_base_commit_age_days["$key"]: expected a positive integer, '
+          'got "$value".',
+        );
+      }
+      result[key] = value;
+    }
+    return result;
+  }
+
   static Map<String, String> _extractPresubmitTriggers(YamlMap map) {
     final scalar =
         map['presubmit_trigger_label'] ?? map['presubmitTriggerLabel'];
@@ -562,6 +690,7 @@ class TriageConfig {
     'stale_co_reviewer_business_days': staleCoReviewerBusinessDays,
     'mention_window_business_days': mentionWindowBusinessDays,
     'non_pr_checks': nonPrChecks,
+    'max_base_commit_age_days': maxBaseCommitAgeDays,
   };
 }
 
