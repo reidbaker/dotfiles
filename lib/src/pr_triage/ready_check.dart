@@ -463,7 +463,8 @@ class ReadyChecker {
         _baseCommitDateQuery,
         variables: {'owner': owner, 'name': name, 'oid': oid},
       );
-      final repo = data['data']?['repository'];
+      final payload = data['data'];
+      final repo = payload is Map ? payload['repository'] : null;
       final object = repo is Map ? repo['object'] : null;
       final raw = object is Map ? object['authoredDate']?.toString() : null;
       return raw != null ? DateTime.tryParse(raw) : null;
