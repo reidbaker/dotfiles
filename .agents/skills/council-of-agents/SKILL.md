@@ -36,9 +36,9 @@ run a council when the user explicitly asks for one.**
 | Phase | Owner | Board visibility | Template | Output |
 |---|---|---|---|---|
 | 1. Sealed Investigation | All councilors in parallel (+ private helpers) | Seal-only (`[PHASE 1 DONE]`, zero findings on board) | [references/phase1-brief.md](references/phase1-brief.md) | `<scratch>/council-<slug>/<name>_analysis.md` |
-| Gate | Coordinator | Silent verification (nudge or recover stalls only) | — | All sealed files verified present and non-empty |
-| 2. Challenge & Synthesis | All councilors -> single scribe -> all sign off | Full peer debate, verification, and sign-off | [references/phase2-coordination.md](references/phase2-coordination.md) | `<scratch>/council-<slug>/consensus.md` + sign-offs |
-| Finish | Coordinator | `[done] <summary>` (no `@` mentions) | — | Councilors + leftover helpers killed; unified answer delivered |
+| Gate | Coordinator | Silent verification; kill leftover Phase 1 helpers | — | All sealed files verified present and non-empty |
+| 2. Challenge & Synthesis | All councilors -> single scribe -> `N - 1` non-scribe sign-offs | Peer debate, verification, rev-tagged sign-offs | [references/phase2-coordination.md](references/phase2-coordination.md) | `<scratch>/council-<slug>/consensus.md` + latest-rev sign-offs |
+| Finish | Coordinator | `[done] <summary>` (no `@` mentions) | — | Share work saved; councilors + helpers killed; answer delivered |
 
 ## Prerequisites: models, quota, and board setup
 
@@ -106,6 +106,9 @@ Enforce a strict seal:
      board, so neither delegation prompts nor helper outputs can leak to peer
      councilors.
    - **If a councilor spawns helpers via `swarm{action:"add"}`:**
+     - Use neutral, opaque roster names (`<name>-h1`, `<name>-h2`) and opaque
+       output filenames (`h1.md`) — never encode a hypothesis or suspected
+       culprit in the helper name or filename.
      - Keep the helper's `add` brief strictly neutral (target files or factual
        lookups only — zero hypotheses or preliminary conclusions, because `add`
        briefs are public on the board).
@@ -113,8 +116,10 @@ Enforce a strict seal:
        private scratch subdirectory (`<scratch>/council-<slug>/<name>_work/`).
      - The helper must post **only a 1-line seal with zero findings or
        summaries** on the shared board (for example:
-       `@<councilor> [HELPER DONE] Sealed <filename>; no findings on board.`).
+       `@<councilor> [HELPER DONE] Sealed h1.md; no findings on board.`).
      - Helpers inherit the same no-peeking rule (never read peer files).
+     - Kill Phase 1 `swarm` helpers once their notes are absorbed into
+       `<name>_analysis.md` so idle helpers do not add board noise later.
 4. **Enforce the councilor seal.** Each councilor writes its complete,
    evidence-backed analysis to `<scratch>/council-<slug>/<name>_analysis.md` and
    posts **only a 1-line seal** on the board:
@@ -131,6 +136,9 @@ Do not unlock Phase 2 until **every** councilor has posted `[PHASE 1 DONE]`
 
 - **Verify files on disk:** Confirm every `<name>_analysis.md` exists and is
   non-empty before unlocking Phase 2.
+- **Clean up surviving Phase 1 helpers:** Run `swarm{action:"status"}` and kill
+  any Phase 1 `swarm` helpers still alive before Phase 2 opens so they cannot
+  add noise or burn turns during synthesis.
 - **Do not amplify accidental leaks:** If a councilor or helper leaks findings
   on the board early, avoid repeating or summarizing them; note any meaningful
   contamination when reporting the final outcome.
@@ -143,45 +151,67 @@ Do not unlock Phase 2 until **every** councilor has posted `[PHASE 1 DONE]`
 
 ## Phase 2: Peer Challenge, Verification, and Synthesis
 
-Once every Phase 1 file is verified sealed, unlock Phase 2 with one `@all` post
-containing the full substituted text of
-[references/phase2-coordination.md](references/phase2-coordination.md) (listing
-every sealed `<name>_analysis.md` path and the target
-`<scratch>/council-<slug>/consensus.md` path):
+Phase 2 runs in two sequential coordinator posts using
+[references/phase2-coordination.md](references/phase2-coordination.md) (never
+collapse both posts into one message, and never use `@all` when other workers or
+`monitor` are on the board):
 
-1. **Cross-read:** Every councilor reads all sealed `<name>_analysis.md` files.
-2. **Adversarial peer challenge (not polite averaging):** On the board, each
-   councilor posts a concise, primary-source critique identifying:
-   - unique verified findings, options, or risks from peers to adopt,
-   - factual discrepancies or questionable claims re-verified directly against
-     primary sources (code `path:line`, commit history, upstream docs, read-only
-     command outputs),
-   - real engineering disagreements (tradeoffs, sequencing, risk tolerance).
-3. **Single-scribe consensus draft:** Assign **one** councilor as scribe (either
-   in the unlock post or after Round 2 critiques land, choosing the member with
-   the clearest verified structure) to write
-   `<scratch>/council-<slug>/consensus.md`. Only the scribe edits `consensus.md`
-   so concurrent writes never collide.
-4. **Explicit sign-off (or recorded dissent):** Every other councilor reads
-   `consensus.md`, checks that no critical verified finding was dropped and no
-   unverified claim slipped in, and posts either:
-   - `@coordinator [CONSENSUS SIGNED OFF]` (with a 1-line note of what it
-     contributed or confirmed), or
-   - a targeted objection to `@<scribe>` naming the exact section and
-     primary-source evidence needed to resolve it.
-   If a genuine engineering judgment call remains unresolved after facts are
-   verified (cap at 2 revision cycles), have the scribe record both options,
-   tradeoffs, and stances explicitly in `consensus.md` rather than papering over
-   the disagreement, then sign off on accurate representation.
+1. **Unlock critiques (Section 1 only):** Post **Section 1** of
+   [references/phase2-coordination.md](references/phase2-coordination.md),
+   explicitly mentioning each councilor (`@<name-1> @<name-2> @<name-3>`) and
+   listing every sealed `<name>_analysis.md` path plus the locked target path
+   `<scratch>/council-<slug>/consensus.md`. Section 1 also delivers the
+   sign-off/objection contract upfront so every peer has it ready later.
+   - Every councilor reads all sealed `<name>_analysis.md` files in full.
+   - Each councilor posts one concise, primary-source critique on the board
+     covering: unique verified findings from peers to adopt, factual
+     discrepancies re-verified directly against primary sources (`path:line`,
+     commits, upstream docs, read-only commands), and real engineering
+     tradeoffs (sequencing, scope, risk tolerance).
+   - `consensus.md` remains locked during critiques; every councilor tags
+     `@coordinator` once its critique and dispute checks are posted.
+2. **Assign the single scribe (Section 2):** Once every councilor has posted its
+   critique and factual disputes have been checked against primary sources,
+   choose **one** councilor as scribe (picking the member with the clearest
+   verified structure) and post **Section 2** of
+   [references/phase2-coordination.md](references/phase2-coordination.md)
+   tagging `@<scribe>`. Only the scribe edits
+   `<scratch>/council-<slug>/consensus.md` so concurrent writes never collide.
+3. **Revision-tracked sign-off (or recorded dissent):**
+   - When `consensus.md` (`rev 1`) is ready, `@<scribe>` tags every non-scribe
+     councilor by `@<name>` to review and sign off. (The scribe's `rev N`
+     handoff counts as the scribe's own sign-off.)
+   - Each non-scribe councilor checks that no critical verified finding was
+     dropped, no unverified claim slipped in, and any unresolved tradeoff is
+     fairly represented, then posts either:
+     - `@coordinator [CONSENSUS SIGNED OFF rev N]` (with a 1-line note of what
+       it contributed or confirmed), or
+     - `@<scribe> [OBJECTION rev N]` naming the exact section and primary-source
+       evidence needed to resolve it.
+   - **Invalidating stale sign-offs:** If `@<scribe>` revises `consensus.md` to
+     `rev N+1` after an objection, it must re-tag **every** non-scribe councilor
+     to re-verify `rev N+1`; sign-offs on earlier revisions no longer count.
+   - **Loop cap (2 revision cycles):** If a judgment-call objection remains
+     unresolved by `rev 3` (after 2 revision cycles with all facts already
+     verified), the scribe or objecting peer tags `@coordinator`, who instructs
+     `@<scribe>` to record both options, tradeoffs, and stances under
+     **Recorded Dissent / Open Decisions** so all non-scribe councilors can sign
+     off on accurate representation.
 
 ## Finish & Cleanup
 
-1. **Verify sign-off and read `consensus.md` yourself** to confirm every
-   councilor signed off and the final synthesis is coherent and evidence-backed.
+1. **Verify latest-revision sign-offs and read `consensus.md` yourself:**
+   Check `read_board` for the scribe's latest announced revision `K`, confirm
+   all `N - 1` non-scribe councilors posted `[CONSENSUS SIGNED OFF rev K]` for
+   that exact revision `K`, and read `consensus.md` yourself to verify
+   coherence and evidence.
 2. **Quiet the monitor:** Post `[done] <short summary>` on the board with **no
    `@` mentions**.
-3. **Kill temporary workers and leftover helpers:** Check `swarm{action:"status"}`
-   and kill every councilor **plus any helper workers they spawned via
+3. **Preserve `workspace:"share"` work, then kill temporary workers:** If
+   councilors ran with `workspace:"share"`, capture, cherry-pick, or land any
+   desired changes or commits from their checkouts first (`kill` permanently
+   deletes `share` workspaces). Then check `swarm{action:"status"}` and kill
+   every councilor **plus any helper workers they spawned via
    `swarm{action:"add"}`** that are still alive (`kill` on a councilor does not
    kill its helpers). Never kill `monitor` or `narrator` unless the user asks.
 4. **Deliver the unified answer cleanly to the user:** Present extensive reports

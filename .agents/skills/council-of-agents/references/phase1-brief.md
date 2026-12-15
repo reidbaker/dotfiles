@@ -37,6 +37,9 @@ on peers.
      stay completely off the shared swarm board so neither your prompt nor their
      findings can leak to peer councilors.
    - **If you spawn a helper via `swarm{action:"add"}`:**
+     - Use neutral, opaque roster names (`<name>-h1`, `<name>-h2`) and opaque
+       output filenames (`h1.md`) — never encode a hypothesis, subsystem theory,
+       or suspected root cause in the helper name or filename.
      - Keep the helper's `add` brief strictly neutral (target files, repos, or
        factual lookups only — zero hypotheses or conclusions, because `add`
        briefs are posted publicly on the board).
@@ -44,7 +47,7 @@ on peers.
        `<scratch>/council-<slug>/<name>_work/`.
      - Instruct the helper to post ONLY a 1-line seal to `@<name>` with ZERO
        findings, claims, or summaries on the shared board (for example:
-       `@<name> [HELPER DONE] Sealed <filename>; no findings on board.`).
+       `@<name> [HELPER DONE] Sealed h1.md; no findings on board.`).
      - Instruct the helper never to read peer files outside
        `<scratch>/council-<slug>/<name>_work/`.
      - Kill your own Phase 1 `swarm` helpers once you have absorbed their notes
