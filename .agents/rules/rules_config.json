@@ -1,6 +1,11 @@
 {
   "rules": [
-    "flutter-flaky-reruns.md",
+    {
+      "name": "flutter-flaky-reruns.md",
+      "machines": [
+        "mac"
+      ]
+    },
     {
       "name": "keep-awake.md",
       "machines": [
