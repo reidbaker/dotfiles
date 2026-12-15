@@ -2,6 +2,7 @@
   "skills": [
     "adversarial-review",
     "complete-do-over",
+    "council-of-agents",
     "dependabot-android",
     {
       "name": "flutter-presubmit-rerun",
