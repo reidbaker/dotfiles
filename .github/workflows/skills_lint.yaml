@@ -1,5 +1,8 @@
 name: Skills Lint & Tests
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ master, main ]
@@ -9,6 +12,9 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
 
     steps:
       - name: Checkout repository
@@ -22,8 +28,19 @@ jobs:
       - name: Install dependencies
         run: dart pub get
 
-      - name: Validate skills with skills_lint
-        run: dart run skills_lint
+      - name: Validate skills with skills_lint (SARIF)
+        id: skills_lint
+        run: dart run skills_lint --format=sarif > "${{ runner.temp }}/skills-lint.sarif"
+
+      # Upload SARIF findings even after a lint failure, unless the run was
+      # cancelled, setup failed before lint ran, or this is a fork PR without
+      # security-events: write.
+      - name: Upload skills_lint SARIF report
+        if: ${{ !cancelled() && steps.skills_lint.conclusion != 'skipped' && (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork) }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/skills-lint.sarif
+          category: skills_lint
 
       - name: Check agent doc sizes and rule frontmatter
         run: dart run bin/check_agent_doc_sizes.dart
