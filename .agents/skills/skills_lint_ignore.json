@@ -1,0 +1,25 @@
+{
+  "skills": {
+    "complete-do-over": [
+      {
+        "rule_id": "check-relative-paths",
+        "file_name": "SKILL.md",
+        "subject": "../adversarial-review/SKILL.md"
+      }
+    ],
+    "council-of-agents": [
+      {
+        "rule_id": "check-relative-paths",
+        "file_name": "SKILL.md",
+        "subject": "../adversarial-review/SKILL.md"
+      }
+    ],
+    "mayor-worker-prs": [
+      {
+        "rule_id": "check-relative-paths",
+        "file_name": "SKILL.md",
+        "subject": "../adversarial-review/SKILL.md"
+      }
+    ]
+  }
+}

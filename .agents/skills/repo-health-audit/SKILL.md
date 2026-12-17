@@ -8,6 +8,8 @@ description: >-
   quality as a whole, run a repo health check or scorecard, or re-run last
   month's audit. Don't use to review a single PR (use persona-review or
   adversarial-review) or to audit code structure such as import cycles.
+metadata:
+  internal: true
 ---
 
 # Repo health audit

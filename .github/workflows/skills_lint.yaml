@@ -1,5 +1,8 @@
 name: Skills Lint & Tests
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ master, main ]
@@ -12,10 +15,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Dart SDK
-        uses: dart-lang/setup-dart@v1
+        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
         with:
           sdk: stable
 
@@ -38,3 +43,45 @@ jobs:
 
       - name: Run unit tests
         run: dart test
+
+  sarif_scan:
+    name: skills_lint (SARIF)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Dart SDK
+        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: stable
+
+      - name: Install dependencies
+        run: dart pub get
+
+      - name: Generate skills_lint SARIF report
+        id: skills_lint
+        run: |
+          sarif="${{ runner.temp }}/skills-lint.sarif"
+          status=0
+          dart run skills_lint --format=sarif > "$sarif" || status=$?
+          if [ -s "$sarif" ]; then
+            echo "has_sarif=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+
+      # Upload SARIF findings even after a lint failure, unless the run was
+      # cancelled, no SARIF output was produced (e.g. exit 78 config error),
+      # or this is a fork PR (including deleted forks where head.repo is null).
+      - name: Upload skills_lint SARIF report
+        if: ${{ !cancelled() && steps.skills_lint.outputs.has_sarif == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: ${{ runner.temp }}/skills-lint.sarif
+          category: skills_lint

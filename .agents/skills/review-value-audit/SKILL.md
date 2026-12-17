@@ -5,6 +5,8 @@ description: >-
   ~/.agents/review-log.jsonl, PR history and conversation transcripts. Use when the
   user asks whether the review skills are worth their cost, or on a periodic audit.
   Don't use to review a PR.
+metadata:
+  internal: true
 ---
 
 # Review value audit

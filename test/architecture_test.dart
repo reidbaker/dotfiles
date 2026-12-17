@@ -4,6 +4,8 @@ import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 import 'package:yaml/yaml.dart';
 
+import 'support/repo_root.dart';
+
 final _directivePattern = RegExp(
   r'''^\s*(?:import|export)\s+['"]([^'"]+)['"]''',
   multiLine: true,
@@ -28,20 +30,6 @@ const _requiredGateCommands = [
   'dart run cognitive_complexity --fail-threshold 15',
   'dart test',
 ];
-
-String _findRepoRoot() {
-  var dir = Directory.current.absolute;
-  while (!File(p.join(dir.path, 'pubspec.yaml')).existsSync()) {
-    final parent = dir.parent;
-    if (parent.path == dir.path) {
-      throw StateError(
-        'Could not locate pubspec.yaml from ${Directory.current}',
-      );
-    }
-    dir = parent;
-  }
-  return dir.path;
-}
 
 List<String> _listDartFiles(String root, String subdir) {
   final dir = Directory(p.join(root, subdir));
@@ -228,7 +216,7 @@ List<String> _actualThirdPartySkillDirs(String root) {
 }
 
 void main() {
-  final root = _findRepoRoot();
+  final root = findRepoRoot();
   _boundaryTests(root);
   _toolingParityTests(root);
 }

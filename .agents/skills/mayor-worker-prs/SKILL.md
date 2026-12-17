@@ -1,6 +1,8 @@
 ---
 name: mayor-worker-prs
 description: Rules for running one or more PRs through coordinator ("mayor") and worker subagents. Use when you hand PR work to subagents, act as a worker that opens or updates a PR for a coordinator, route review feedback between the user and workers, reply to review threads, run stacked PRs, watch for new review comments, or list what is waiting on the user.
+metadata:
+  internal: true
 ---
 
 # Mayor-Worker PRs

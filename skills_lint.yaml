@@ -7,9 +7,31 @@ skills_lint:
     description-too-long: error
   directories:
     - path: ".agents/skills"
+      ignore_file: ".agents/skills/skills_lint_ignore.json"
+      rules:
+        check-relative-paths:
+          severity: error
+          within-skill: true
+        check-trailing-whitespace: error
+        disallowed-field: error
+        frontmatter-inline-comment: error
+        prevent-skills-sh-publishing: error
     - path: "third_party/superpowers/skills"
     - path: "third_party/dash_skills/skills"
     - path: "third_party/dart_skills/skills"
     - path: "third_party/mattpocock_skills/skills"
     - path: "third_party/gspencergoog_skills/skills"
     - path: "third_party/android_skills/skills"
+  individual_skills:
+    - path: ".agents/skills/adversarial-review"
+      rules:
+        prevent-skills-sh-publishing: disabled
+    - path: ".agents/skills/complete-do-over"
+      rules:
+        prevent-skills-sh-publishing: disabled
+    - path: ".agents/skills/council-of-agents"
+      rules:
+        prevent-skills-sh-publishing: disabled
+    - path: ".agents/skills/dependabot-android"
+      rules:
+        prevent-skills-sh-publishing: disabled
