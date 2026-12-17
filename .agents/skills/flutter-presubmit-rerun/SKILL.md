@@ -1,6 +1,8 @@
 ---
 name: flutter-presubmit-rerun
 description: Re-runs failed presubmit checks on a flutter/flutter or flutter/packages PR by clicking Re-run failed on the Flutter Presubmit Dashboard in work Chrome. Use when a failed check is flaky, an infra failure, unrelated to the PR, or read the PR labels before they were added. Do not use for real failures or when a retry is already scheduled or running.
+metadata:
+  internal: true
 ---
 
 # Flutter Presubmit Re-run

@@ -1,6 +1,8 @@
 ---
 name: pr-triage
 description: Identifies and prioritizes GitHub Pull Requests that need attention across authored work and review queues, and checks whether a PR is ready to call ready (`--ready`). Use when the user asks "what PR needs my attention next", "check my PRs", "triage my pull requests", or wants to review active pull request queues.
+metadata:
+  internal: true
 ---
 
 # PR Triage Skill

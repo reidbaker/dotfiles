@@ -16,6 +16,7 @@ skills_lint:
         check-relative-paths:
           severity: error
           within-skill: true
+        prevent-skills-sh-publishing: error
     - path: "third_party/superpowers/skills"
     - path: "third_party/dash_skills/skills"
     - path: "third_party/dart_skills/skills"
@@ -23,18 +24,15 @@ skills_lint:
     - path: "third_party/gspencergoog_skills/skills"
     - path: "third_party/android_skills/skills"
   individual_skills:
-    - path: ".agents/skills/flutter-presubmit-rerun"
+    - path: ".agents/skills/adversarial-review"
       rules:
-        prevent-skills-sh-publishing: error
-    - path: ".agents/skills/mayor-worker-prs"
+        prevent-skills-sh-publishing: disabled
+    - path: ".agents/skills/complete-do-over"
       rules:
-        prevent-skills-sh-publishing: error
-    - path: ".agents/skills/pr-triage"
+        prevent-skills-sh-publishing: disabled
+    - path: ".agents/skills/council-of-agents"
       rules:
-        prevent-skills-sh-publishing: error
-    - path: ".agents/skills/repo-health-audit"
+        prevent-skills-sh-publishing: disabled
+    - path: ".agents/skills/dependabot-android"
       rules:
-        prevent-skills-sh-publishing: error
-    - path: ".agents/skills/review-value-audit"
-      rules:
-        prevent-skills-sh-publishing: error
+        prevent-skills-sh-publishing: disabled
