@@ -1,39 +1,5 @@
 {
   "skills": {
-    "adversarial-review": [
-      {
-        "rule_id": "prevent-skills-sh-publishing",
-        "file_name": "SKILL.md"
-      }
-    ],
-    "complete-do-over": [
-      {
-        "rule_id": "prevent-skills-sh-publishing",
-        "file_name": "SKILL.md"
-      },
-      {
-        "rule_id": "check-relative-paths",
-        "file_name": "SKILL.md",
-        "subject": "../adversarial-review/SKILL.md"
-      }
-    ],
-    "council-of-agents": [
-      {
-        "rule_id": "prevent-skills-sh-publishing",
-        "file_name": "SKILL.md"
-      },
-      {
-        "rule_id": "check-relative-paths",
-        "file_name": "SKILL.md",
-        "subject": "../adversarial-review/SKILL.md"
-      }
-    ],
-    "dependabot-android": [
-      {
-        "rule_id": "prevent-skills-sh-publishing",
-        "file_name": "SKILL.md"
-      }
-    ],
     "flutter-presubmit-rerun": [
       {
         "rule_id": "prevent-skills-sh-publishing",
@@ -67,6 +33,20 @@
       {
         "rule_id": "prevent-skills-sh-publishing",
         "file_name": "SKILL.md"
+      }
+    ],
+    "complete-do-over": [
+      {
+        "rule_id": "check-relative-paths",
+        "file_name": "SKILL.md",
+        "subject": "../adversarial-review/SKILL.md"
+      }
+    ],
+    "council-of-agents": [
+      {
+        "rule_id": "check-relative-paths",
+        "file_name": "SKILL.md",
+        "subject": "../adversarial-review/SKILL.md"
       }
     ]
   }
