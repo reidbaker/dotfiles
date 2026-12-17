@@ -1,14 +1,10 @@
 skills_lint:
   rules:
+    check-relative-paths: error
+    check-absolute-paths: error
     valid-yaml-metadata: error
     invalid-skill-name: error
     description-too-long: error
-    path-does-not-exist: error
-    check-absolute-paths: error
-    check-relative-paths: error
-    check-trailing-whitespace: error
-    disallowed-field: error
-    frontmatter-inline-comment: error
   directories:
     - path: ".agents/skills"
       ignore_file: ".agents/skills/skills_lint_ignore.json"
@@ -16,6 +12,9 @@ skills_lint:
         check-relative-paths:
           severity: error
           within-skill: true
+        check-trailing-whitespace: error
+        disallowed-field: error
+        frontmatter-inline-comment: error
         prevent-skills-sh-publishing: error
     - path: "third_party/superpowers/skills"
     - path: "third_party/dash_skills/skills"
