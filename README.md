@@ -139,3 +139,64 @@ fi
 * `jtabs snapshot` saves the tabs that run `jetski` now. Add
   `--history-fallback` to save from running processes or recent history when
   no tab runs `jetski`. `jtabs list` prints the manifest.
+
+### 5. Agent Log Backups (`agent-log-backup`)
+
+Agents keep conversation logs only on the machine that ran them, and some
+versions prune old ones. `agent-log-backup` copies every app folder in
+`~/.gemini` that has a `conversations` folder into
+`~/agent-log-archive/<machine>/`:
+
+* The `brain` folder: transcripts, tool output, and artifacts, without each
+  conversation's `scratch` folder.
+* A consistent copy of every conversation database and
+  `conversation_summaries.db`, made with SQLite's `VACUUM INTO`. It reads the
+  live databases without writing to them, and only copies the ones that
+  changed since the last run.
+
+It never deletes from the archive, so conversations stay after the agent
+prunes them. With `--remote=<host>`, it then pushes this machine's folder to
+the same archive on `<host>` and pulls the other machines' folders, so each
+machine keeps a full copy. The archive folder is readable only by you. It
+holds internal code and command output, so keep it off shared drives and out
+of git.
+
+Build it on each machine:
+
+```bash
+dart compile exe bin/backup_agent_logs.dart -o ~/bin/agent-log-backup
+```
+
+On the Mac, run it at login and every 6 hours with a launch agent. SSH needs
+a fresh `gcert`, so a run that can't reach the remote still archives locally
+and the next run catches up. Save this as
+`~/Library/LaunchAgents/com.reidbaker.agent-log-backup.plist`, replacing
+`<home>` and `<cloudtop-host>`, then run
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reidbaker.agent-log-backup.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.reidbaker.agent-log-backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string><home>/bin/agent-log-backup</string>
+    <string>--remote=<cloudtop-host></string>
+  </array>
+  <key>StartInterval</key><integer>21600</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string><home>/Library/Logs/agent-log-backup.log</string>
+  <key>StandardErrorPath</key><string><home>/Library/Logs/agent-log-backup.log</string>
+</dict>
+</plist>
+```
+
+On the Cloudtop, archive locally every 6 hours with cron (`crontab -e`). The
+Mac's runs pull this copy:
+
+```
+17 */6 * * * $HOME/bin/agent-log-backup >> $HOME/.cache/agent-log-backup.log 2>&1
+```
