@@ -117,6 +117,131 @@ void main() {
       );
       expect(Directory(p.join(temp.path, 'archive')).listSync(), isEmpty);
     });
+
+    test('stamps the copy with the source time from before the copy', () {
+      final source = file('live.db');
+      final writer = createWalDatabase(source, 'row');
+      addTearDown(writer.close);
+      final before = DateTime(2026, 1, 1);
+      final copy = file('archive/live.db');
+
+      snapshotDatabase(
+        sqlite,
+        source,
+        copy,
+        modified: writeDuringCopy(
+          copy,
+          before: before,
+          during: DateTime(2026, 1, 2),
+        ),
+        retryDelay: Duration.zero,
+      );
+
+      expect(copy.lastModifiedSync(), before);
+    });
+
+    test('copies again when a write landed during a copy without locks', () {
+      final source = file('idle.db');
+      createIdleDatabase(source, 'row');
+      final during = DateTime(2026, 1, 2);
+      final copy = file('archive/idle.db');
+
+      snapshotDatabase(
+        sqlite,
+        source,
+        copy,
+        modified: writeDuringCopy(
+          copy,
+          before: DateTime(2026, 1, 1),
+          during: during,
+          once: true,
+        ),
+        retryDelay: Duration.zero,
+      );
+
+      expect(copy.lastModifiedSync(), during);
+    });
+
+    test('does not copy again when only the -wal file came or went', () {
+      final source = file('idle.db');
+      createIdleDatabase(source, 'row');
+      // Another client opened the database and left an empty -wal file.
+      final wal = File('${source.path}-wal')..writeAsStringSync('');
+      final mainFile = DateTime(2026, 1, 1);
+      var tick = 0;
+
+      snapshotDatabase(
+        sqlite,
+        source,
+        file('archive/idle.db'),
+        modified: (f) => f.path == wal.path
+            ? DateTime(2026, 2).add(Duration(seconds: tick++))
+            : mainFile,
+        retryDelay: Duration.zero,
+      );
+
+      expect(file('archive/idle.db').existsSync(), isTrue);
+    });
+
+    test('keeps the old copy when the source changes during every try', () {
+      final source = file('idle.db');
+      createIdleDatabase(source, 'row');
+      final copy = file('archive/idle.db');
+      snapshotDatabase(sqlite, source, copy);
+      final oldCopy = copy.readAsBytesSync();
+      var tick = 0;
+
+      expect(
+        () => snapshotDatabase(
+          sqlite,
+          source,
+          copy,
+          modified: (_) => DateTime(2026).add(Duration(seconds: tick++)),
+          retryDelay: Duration.zero,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(copy.readAsBytesSync(), oldCopy);
+      expect(copy.parent.listSync().map((e) => p.basename(e.path)), [
+        'idle.db',
+      ]);
+    });
+
+    group('temp files left next to the copy', () {
+      late Directory archive;
+
+      setUp(() {
+        createIdleDatabase(file('a.db'), 'row');
+        archive = Directory(p.join(temp.path, 'archive'))..createSync();
+      });
+
+      void leave(String name, {required Duration age}) =>
+          File(p.join(archive.path, name))
+            ..writeAsStringSync('')
+            ..setLastModifiedSync(DateTime.now().subtract(age));
+
+      List<String> archived() =>
+          archive.listSync().map((e) => p.basename(e.path)).toList();
+
+      test('are removed when a killed run left them for this database', () {
+        const old = Duration(hours: 2);
+        leave('a.db.tmp-1', age: old);
+        leave('a.db.tmp-1-journal', age: old);
+        leave('b.db.tmp-1', age: old);
+
+        snapshotDatabase(sqlite, file('a.db'), file('archive/a.db'));
+
+        expect(archived(), unorderedEquals(['a.db', 'b.db.tmp-1']));
+      });
+
+      test('are kept while another run may still be writing them', () {
+        leave('a.db.tmp-2', age: Duration.zero);
+
+        snapshotDatabase(sqlite, file('a.db'), file('archive/a.db'));
+
+        expect(archived(), unorderedEquals(['a.db', 'a.db.tmp-2']));
+      });
+    });
   });
 
   group('needsSnapshot', () {
@@ -139,6 +264,20 @@ void main() {
       expect(needsSnapshot(source, copy), isFalse);
     });
 
+    test('is false right after a snapshot of writes still in the -wal', () {
+      final live = file('live.db');
+      final writer = createWalDatabase(live, 'row');
+      addTearDown(writer.close);
+      // Make the -wal clearly newer than the main file, as it is while an
+      // agent has the conversation open.
+      live.setLastModifiedSync(DateTime(2026, 1, 1));
+      final liveCopy = file('archive/live.db');
+
+      snapshotDatabase(sqlite, live, liveCopy);
+
+      expect(needsSnapshot(live, liveCopy), isFalse);
+    });
+
     test('is true after the source changes', () {
       snapshotDatabase(sqlite, source, copy);
       source.setLastModifiedSync(DateTime.now().add(const Duration(hours: 1)));
@@ -155,4 +294,25 @@ void main() {
       expect(needsSnapshot(source, copy), isTrue);
     });
   });
+}
+
+/// Fakes file modified times: [before] until the copy's temp file exists,
+/// then [during], as if a write landed while the copy ran. With [once],
+/// only the first check after the copy sees the write, and later checks
+/// keep seeing [during].
+DateTime Function(File) writeDuringCopy(
+  File copy, {
+  required DateTime before,
+  required DateTime during,
+  bool once = false,
+}) {
+  var seen = false;
+  return (_) {
+    final copying = File('${copy.path}.tmp-$pid').existsSync();
+    if (copying || (once && seen)) {
+      seen = true;
+      return during;
+    }
+    return before;
+  };
 }

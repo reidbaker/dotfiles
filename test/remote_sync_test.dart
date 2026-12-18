@@ -43,6 +43,7 @@ void main() {
         '--timeout=600',
         '-e',
         'ssh -o BatchMode=yes -o ConnectTimeout=20',
+        '--exclude=*.tmp-*',
         '/home/me/agent-log-archive/mac/',
         'workstation:agent-log-archive/mac/',
       ],
@@ -52,11 +53,20 @@ void main() {
         '--timeout=600',
         '-e',
         'ssh -o BatchMode=yes -o ConnectTimeout=20',
+        '--exclude=*.tmp-*',
         '--exclude=/mac/',
         'workstation:agent-log-archive/',
         '/home/me/agent-log-archive/',
       ],
     ]);
+  });
+
+  test('never copies snapshot temp files in either direction', () async {
+    await sync(recorder()).exchange(Directory('/a'), 'mac');
+
+    final rsyncCalls = calls.where((call) => call.first == 'rsync');
+    expect(rsyncCalls, hasLength(2));
+    expect(rsyncCalls, everyElement(contains('--exclude=*.tmp-*')));
   });
 
   test('never asks rsync to delete', () async {

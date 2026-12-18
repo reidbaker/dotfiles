@@ -144,6 +144,20 @@ void main() {
       expect(results.single.failures, isEmpty);
     });
 
+    test('23 once (how macOS rsync reports a vanished file), it retries '
+        'and succeeds', () async {
+      final codes = [23, 0, 0];
+      final calls = <List<String>>[];
+      final results = await archiver((executable, arguments) async {
+        calls.add(arguments);
+        return ProcessResult(0, codes.removeAt(0), '', '');
+      }).archive(gemini, archive);
+
+      expect(results.single.failures, isEmpty);
+      expect(codes, isEmpty);
+      expect(calls[1], calls[0], reason: 'the retry repeats the same copy');
+    });
+
     test('another error, it reports a failure', () async {
       final results = await archiver(exitingWith(23)).archive(gemini, archive);
 

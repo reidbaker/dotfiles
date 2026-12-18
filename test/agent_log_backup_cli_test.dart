@@ -79,6 +79,23 @@ void main() {
     expect(err.toString(), contains('bad.db'));
   });
 
+  test('reports a missing agent folder and still exchanges', () async {
+    final executables = <String>[];
+    Future<ProcessResult> recording(String executable, List<String> args) {
+      executables.add(executable);
+      return Future.value(ProcessResult(0, 0, '', ''));
+    }
+
+    final code = await run([
+      '--gemini-dir=${path('missing')}',
+      '--remote=workstation',
+    ], runProcess: recording);
+
+    expect(code, 1);
+    expect(err.toString(), contains(path('missing')));
+    expect(executables, contains('ssh'));
+  });
+
   test('with --remote, exits 1 when the remote is unreachable', () async {
     createDatabase('.gemini/jetski/conversations/c1.db');
     Future<ProcessResult> unreachable(String executable, List<String> args) =>
