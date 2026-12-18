@@ -264,6 +264,20 @@ void main() {
       expect(needsSnapshot(source, copy), isFalse);
     });
 
+    test('is false right after a snapshot of writes still in the -wal', () {
+      final live = file('live.db');
+      final writer = createWalDatabase(live, 'row');
+      addTearDown(writer.close);
+      // Make the -wal clearly newer than the main file, as it is while an
+      // agent has the conversation open.
+      live.setLastModifiedSync(DateTime(2026, 1, 1));
+      final liveCopy = file('archive/live.db');
+
+      snapshotDatabase(sqlite, live, liveCopy);
+
+      expect(needsSnapshot(live, liveCopy), isFalse);
+    });
+
     test('is true after the source changes', () {
       snapshotDatabase(sqlite, source, copy);
       source.setLastModifiedSync(DateTime.now().add(const Duration(hours: 1)));
