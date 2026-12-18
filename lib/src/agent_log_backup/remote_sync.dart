@@ -41,6 +41,9 @@ class RemoteSync {
       '--timeout=600',
       '-e',
       ['ssh', ..._sshOptions].join(' '),
+      // A database snapshot still being written on either machine. The next
+      // run copies the finished file.
+      '--exclude=*.tmp-*',
     ];
     final local = localArchive.path;
     return [

@@ -99,10 +99,14 @@ Future<List<String>> _archiveLocal(
   final machineArchive = Directory(
     p.join(archive.path, options.option('machine')!),
   );
+  final geminiDir = Directory(options.option('gemini-dir')!);
+  if (!geminiDir.existsSync()) {
+    return ['Agent folder not found: ${geminiDir.path}'];
+  }
   final results = await LogArchiver(
     sqlite: sqlite,
     runProcess: runProcess,
-  ).archive(Directory(options.option('gemini-dir')!), machineArchive);
+  ).archive(geminiDir, machineArchive);
   for (final result in results) {
     out.writeln(
       '${result.app}: copied ${result.databasesCopied}, '

@@ -10,6 +10,10 @@ import 'sqlite_library.dart';
 /// copied, which is normal while agents are running.
 const _rsyncFilesVanished = 24;
 
+/// rsync's exit code for a partial transfer. The macOS rsync (openrsync)
+/// reports a file that vanished mid-copy this way, so it gets one retry.
+const _rsyncPartialTransfer = 23;
+
 /// Per-conversation folders that are too big and too easy to recreate to
 /// archive, such as cloned repos in `scratch/`.
 const _brainExcludes = ['/*/scratch/', '/tempmediaStorage/', '.DS_Store'];
@@ -88,11 +92,11 @@ class LogArchiver {
   }
 
   void _copyDatabase(AppArchiveResult result, File source, File copy) {
-    if (!needsSnapshot(source, copy)) {
-      result.databasesUnchanged++;
-      return;
-    }
     try {
+      if (!needsSnapshot(source, copy)) {
+        result.databasesUnchanged++;
+        return;
+      }
       snapshotDatabase(sqlite, source, copy);
       result.databasesCopied++;
     } on SqliteException catch (e) {
@@ -111,12 +115,16 @@ class LogArchiver {
   ) async {
     final target = Directory(p.join(destination.path, p.basename(source.path)))
       ..createSync(recursive: true);
-    final outcome = await runProcess('rsync', [
+    final arguments = [
       '-a',
       for (final pattern in excludes) '--exclude=$pattern',
       '${source.path}/',
       '${target.path}/',
-    ]);
+    ];
+    var outcome = await runProcess('rsync', arguments);
+    if (outcome.exitCode == _rsyncPartialTransfer) {
+      outcome = await runProcess('rsync', arguments);
+    }
     if (outcome.exitCode != 0 && outcome.exitCode != _rsyncFilesVanished) {
       final message = '${outcome.stderr}'.trim();
       result.failures.add(

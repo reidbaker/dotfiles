@@ -68,6 +68,10 @@ const _openUri = 0x40;
 
 /// Minimal binding to the SQLite library that ships with the OS: just enough
 /// to open a database, run statements, and close it.
+///
+/// This uses FFI instead of running the `sqlite3` command-line tool because
+/// that tool isn't installed on every machine we back up (our gLinux
+/// workstation doesn't have it), while `libsqlite3` is.
 class SqliteLibrary {
   SqliteLibrary._(DynamicLibrary library)
     : _open = library.lookupFunction<_OpenNative, _Open>('sqlite3_open_v2'),

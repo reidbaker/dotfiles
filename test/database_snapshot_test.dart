@@ -117,6 +117,84 @@ void main() {
       );
       expect(Directory(p.join(temp.path, 'archive')).listSync(), isEmpty);
     });
+
+    test('stamps the copy with the source time from before the copy', () {
+      final source = file('live.db');
+      final writer = createWalDatabase(source, 'row');
+      addTearDown(writer.close);
+      final before = DateTime(2026, 1, 1);
+      final times = [before, DateTime(2026, 1, 2)];
+
+      final copy = file('archive/live.db');
+      snapshotDatabase(
+        sqlite,
+        source,
+        copy,
+        lastChange: (_) => times.removeAt(0),
+        retryDelay: Duration.zero,
+      );
+
+      expect(copy.lastModifiedSync(), before);
+    });
+
+    test('copies again when a copy without locks overlapped a write', () {
+      final source = file('idle.db');
+      createIdleDatabase(source, 'row');
+      final during = DateTime(2026, 1, 2);
+      final times = [DateTime(2026, 1, 1), during, during, during];
+
+      final copy = file('archive/idle.db');
+      snapshotDatabase(
+        sqlite,
+        source,
+        copy,
+        lastChange: (_) => times.removeAt(0),
+        retryDelay: Duration.zero,
+      );
+
+      expect(times, isEmpty);
+      expect(copy.lastModifiedSync(), during);
+    });
+
+    test('keeps the old copy when the source changes during every try', () {
+      final source = file('idle.db');
+      createIdleDatabase(source, 'row');
+      final copy = file('archive/idle.db');
+      snapshotDatabase(sqlite, source, copy);
+      final oldCopy = copy.readAsBytesSync();
+      var tick = 0;
+
+      expect(
+        () => snapshotDatabase(
+          sqlite,
+          source,
+          copy,
+          lastChange: (_) => DateTime(2026).add(Duration(seconds: tick++)),
+          retryDelay: Duration.zero,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(copy.readAsBytesSync(), oldCopy);
+      expect(copy.parent.listSync().map((e) => p.basename(e.path)), [
+        'idle.db',
+      ]);
+    });
+
+    test('removes temp files a killed run left for the same database', () {
+      final source = file('a.db');
+      createIdleDatabase(source, 'row');
+      final archive = Directory(p.join(temp.path, 'archive'))..createSync();
+      for (final name in ['a.db.tmp-1', 'a.db.tmp-1-journal', 'b.db.tmp-1']) {
+        File(p.join(archive.path, name)).writeAsStringSync('');
+      }
+
+      snapshotDatabase(sqlite, source, file('archive/a.db'));
+
+      expect(
+        archive.listSync().map((e) => p.basename(e.path)),
+        unorderedEquals(['a.db', 'b.db.tmp-1']),
+      );
+    });
   });
 
   group('needsSnapshot', () {
